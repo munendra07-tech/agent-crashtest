@@ -243,6 +243,7 @@ Bug reports, reproductions and "my agent failed and I don't know why" questions 
 
 ## Further reading
 
+- [docs/compare.md](docs/compare.md): which tool for which question: agent-crashtest next to MCP Inspector, fault proxies, durable engines and related research.
 - [docs/research.md](docs/research.md): the experiments behind the tool, their results table and related work.
 - [docs/development.md](docs/development.md): running everything from a clone (Windows, Docker, Linux or macOS), the checks and the repository layout.
 - [docs/contract.md](docs/contract.md): what each verdict means. [docs/scenarios.md](docs/scenarios.md): each scenario's ground truth and limits.
