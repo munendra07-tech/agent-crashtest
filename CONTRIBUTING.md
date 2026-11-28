@@ -37,7 +37,7 @@ pytest
 Small, self-contained tasks, each a good first pull request. Open an issue first to say you are taking one.
 
 - **An example agent for another MCP client or framework.** A script in `examples/` with the same arguments and JSON report as `examples/stable_key_agent.py`, built on another client library or agent framework, with the result of `crashtest run refunds --agent` on it in the pull request.
-- **Try a client guide that is not yet verified.** Follow one of the Claude Desktop, Claude Code, VS Code or Cursor guides in [docs/clients/](docs/clients/README.md) and report what happened. A pull request marking it verified, with the client version and date, is welcome.
+- **Try a client guide that is not yet verified.** Claude Code (issue #18), VS Code or Cursor (issue #19), or Claude Desktop on macOS (issue #20): follow the guide in [docs/clients/](docs/clients/README.md) and report what happened. A pull request marking it verified, with the client version and date, is welcome.
 - **An example agent for another framework.** Like `examples/frameworks/`, with a scripted model so it needs no API key, and a CI check (issue #9).
 
 ## Rules for results
