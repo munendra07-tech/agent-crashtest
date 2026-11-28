@@ -1,13 +1,13 @@
 # Changelog
 
-## 0.4.1 (prepared, not released): the first PyPI upload, startup errors reported once
+## 0.4.1 (29 November 2026): the first PyPI upload, startup errors reported once
 
 A patch release. No verdict, checker or contract change, and no change of result or exit code: every trial is still judged from the sink's rows by `crashtest.checker`. The first release meant to be installable from PyPI as well as from the Git tag.
 
 - The README's links and demo GIF are absolute URLs, so they also work on pypi.org.
 - Docs: [docs/compare.md](docs/compare.md), which tool for which question; the README opens with a demo GIF and a link to the demo video, and its first screen lists all three scenarios.
 - `CITATION.cff`, so GitHub offers "Cite this repository".
-- **Ready for PyPI** (not published yet): `pyproject.toml` has the project's readme, author, links, keywords and classifiers; a manual `publish.yml` workflow uploads to TestPyPI or PyPI with trusted publishing; `docs/RELEASING.md` has a "Publishing to PyPI" section. No dependency or version change.
+- **Ready for PyPI**: `pyproject.toml` has the project's readme, author, links, keywords and classifiers; a manual `publish.yml` workflow uploads to TestPyPI or PyPI with trusted publishing; `docs/RELEASING.md` has a "Publishing to PyPI" section. No dependency or version change.
 - **An agent that fails before calling the tool is reported once** (issue 11; based on PR 14 by deosiree). When the agent script exits with an error before any refund request in every trial, for example an `ImportError` because a package is missing in the agent's Python, the summary now says so once, with the error, and the report gives one likely cause and one fix (`--python` to select the interpreter that has the agent's packages). The text and Markdown reports no longer repeat the same error per trial; the JSON and JUnit reports keep every trial's note. When the errors differ, or only some trials fail, the per-trial notes are shown as before. Result and exit code are unchanged (INCONCLUSIVE, 3).
 
 ## 0.4.0 (28 November 2026): a mid-stream cut scenario, fixed ports, Claude Desktop verified by hand
