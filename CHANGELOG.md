@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (prepared, not released): the first PyPI upload, startup errors reported once
 
+A patch release. No verdict, checker or contract change, and no change of result or exit code: every trial is still judged from the sink's rows by `crashtest.checker`. The first release meant to be installable from PyPI as well as from the Git tag.
+
+- The README's links and demo GIF are absolute URLs, so they also work on pypi.org.
 - Docs: [docs/compare.md](docs/compare.md), which tool for which question; the README opens with a demo GIF and a link to the demo video, and its first screen lists all three scenarios.
 - `CITATION.cff`, so GitHub offers "Cite this repository".
 - **Ready for PyPI** (not published yet): `pyproject.toml` has the project's readme, author, links, keywords and classifiers; a manual `publish.yml` workflow uploads to TestPyPI or PyPI with trusted publishing; `docs/RELEASING.md` has a "Publishing to PyPI" section. No dependency or version change.
