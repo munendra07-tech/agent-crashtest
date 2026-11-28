@@ -148,6 +148,12 @@ class Controller:
         known = [name for name, s in SCENARIOS.items() if s.controller]
         if found is None:
             raise ControllerError(f"unknown scenario {scenario!r}; known: {', '.join(known)}")
+        if not found.controller and found.restart_after_commit:
+            raise ControllerError(
+                f"the controller does not run {scenario!r}: its fault kills and restarts the "
+                f"agent's process, and here your own client runs the agent; use `crashtest "
+                f"run {scenario}`. The controller runs: {', '.join(known)}"
+            )
         if not found.controller:
             raise ControllerError(
                 f"the controller does not run {scenario!r} yet (its fault needs an MCP server "

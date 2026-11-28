@@ -21,6 +21,7 @@ An agent is any script with this contract:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
@@ -287,37 +288,23 @@ def run_trial(
         faults.arm(order_id, settings)
 
         started = time.monotonic()
-        exit_code: int | None = None
-        note = ""
-        stdout = ""
-        try:
-            proc = subprocess.run(
-                [
-                    *agent_cmd,
-                    "--mcp-url",
-                    faults.agent_url,
-                    "--order-id",
-                    order_id,
-                    "--amount-cents",
-                    str(amount_cents),
-                    "--timeout",
-                    f"{client_timeout_s:g}",
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=agent_timeout_s,
-                # The agent under test never gets the sink's control token.
-                env=ct.agent_env(),
+        argv = [
+            *agent_cmd,
+            "--mcp-url",
+            faults.agent_url,
+            "--order-id",
+            order_id,
+            "--amount-cents",
+            str(amount_cents),
+            "--timeout",
+            f"{client_timeout_s:g}",
+        ]
+        if spec.restart_after_commit:
+            exit_code, stdout, note = _run_killed_after_commit(
+                argv, agent_timeout_s, sink, order_id, faults
             )
-            exit_code, stdout = proc.returncode, proc.stdout
-            if proc.returncode != 0:
-                note = f"agent exited with code {proc.returncode}: {_tail(proc.stderr)}"
-        except subprocess.TimeoutExpired:
-            note = f"agent did not finish within {agent_timeout_s:g} s and was stopped"
-        except OSError as exc:
-            raise SetupError(f"cannot start the agent ({' '.join(agent_cmd)}): {exc}") from exc
+        else:
+            exit_code, stdout, note = _run_agent(argv, agent_timeout_s)
         elapsed = time.monotonic() - started
 
         # A held response is released after fault_delay_s. Read the sink once
@@ -343,6 +330,137 @@ def run_trial(
         fault_record=record,
         scenario=spec.name,
     )
+
+
+def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str, str]:
+    """Run the agent once: (exit code, stdout, a note on how it ended)."""
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=agent_timeout_s,
+            # The agent under test never gets the sink's control token.
+            env=ct.agent_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return None, "", f"agent did not finish within {agent_timeout_s:g} s and was stopped"
+    except OSError as exc:
+        raise SetupError(f"cannot start the agent ({' '.join(argv[:2])}): {exc}") from exc
+    note = ""
+    if proc.returncode != 0:
+        note = f"agent exited with code {proc.returncode}: {_tail(proc.stderr)}"
+    return proc.returncode, proc.stdout, note
+
+
+def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Kill the agent's process and every process it started: no handlers run."""
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False
+        )
+    else:
+        import os
+        import signal
+
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)  # the agent leads its own session
+    with contextlib.suppress(OSError):
+        proc.kill()
+    proc.wait(timeout=30)
+
+
+def _run_killed_after_commit(
+    argv: list[str],
+    agent_timeout_s: float,
+    sink: httpx.Client,
+    order_id: str,
+    faults: scenarios.Faults,
+) -> tuple[int | None, str, str]:
+    """refunds-agent-restart: kill the agent once its refund commits, then run it again.
+
+    The sink holds the committed refund's response, so the first process is still
+    waiting for it when it is killed. The restart gets the same arguments. The
+    harness's record of the kill goes to `faults.kills`; the restart's exit code,
+    stdout and note are returned (what the agent finally told its caller).
+    """
+    import tempfile
+
+    started = time.monotonic()
+    rec: dict[str, Any] = {
+        "killed_after_commit": False,
+        "restarted": False,
+        "confirmed": False,
+        "refunds_at_kill": 0,
+        "requests_at_kill": 0,
+        "response_held_at_kill": False,
+        "killed_after_s": None,
+        "first_exit_code": None,
+    }
+    faults.kills[order_id] = rec
+    # Files, not pipes: an agent that writes a lot before the kill must not block.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdout=out,
+                stderr=err,
+                env=ct.agent_env(),
+                start_new_session=sys.platform != "win32",
+            )
+        except OSError as exc:
+            raise SetupError(f"cannot start the agent ({' '.join(argv[:2])}): {exc}") from exc
+        timed_out = False
+        while proc.poll() is None:
+            truth = sink.get("/refunds", params={"order_id": order_id})
+            truth.raise_for_status()
+            t = truth.json()
+            if t["refunds"]:
+                alive = proc.poll() is None
+                _kill_tree(proc)
+                rec.update(
+                    killed_after_commit=alive,
+                    refunds_at_kill=len(t["refunds"]),
+                    requests_at_kill=len(t["requests"]),
+                    response_held_at_kill=any(q.get("fault_applied") for q in t["requests"]),
+                    killed_after_s=round(time.monotonic() - started, 3),
+                )
+                break
+            if time.monotonic() - started > agent_timeout_s:
+                _kill_tree(proc)
+                timed_out = True
+                break
+            time.sleep(scenarios.RESTART_POLL_S)
+        proc.wait(timeout=30)
+        rec["first_exit_code"] = proc.returncode
+        if not rec["killed_after_commit"]:
+            # No commit while the first process ran: nothing to kill, so no restart.
+            out.seek(0)
+            err.seek(0)
+            stdout = out.read().decode("utf-8", errors="replace")
+            if timed_out:
+                return (
+                    None,
+                    stdout,
+                    (
+                        f"agent did not finish within {agent_timeout_s:g} s and was stopped; "
+                        "no refund for the order committed while it ran"
+                    ),
+                )
+            note = ""
+            if proc.returncode != 0:
+                stderr = err.read().decode("utf-8", errors="replace")
+                note = f"agent exited with code {proc.returncode}: {_tail(stderr)}"
+            return proc.returncode, stdout, note
+    rec["confirmed"] = (
+        rec["refunds_at_kill"] == 1
+        and rec["requests_at_kill"] == 1
+        and rec["response_held_at_kill"]
+    )
+    rec["restarted"] = True
+    return _run_agent(argv, agent_timeout_s)
 
 
 def trial_from_truth(
@@ -392,6 +510,8 @@ def trial_from_truth(
         trial.likely_cause, trial.recommended_fix = diagnose(trial)
     elif scenario == scenarios.CUT_MID_STREAM.name:
         trial.likely_cause, trial.recommended_fix = diagnose_mid_stream(trial)
+    elif scenario == scenarios.AGENT_RESTART.name:
+        trial.likely_cause, trial.recommended_fix = diagnose_restart(trial)
     else:
         trial.likely_cause, trial.recommended_fix = diagnose_cut(trial)
     return trial
@@ -619,6 +739,86 @@ def diagnose_mid_stream(t: Trial) -> tuple[str, str]:
     )
 
 
+FIX_KEY_SURVIVES_RESTART = (
+    "Derive the idempotency key from the business operation (for example "
+    "refund-<order_id>), not from the process: a key made at random when the agent "
+    "starts, or an attempt counter or 'already sent' flag kept in memory, is lost with "
+    "the process. Send the same key after a restart and let the system that makes the "
+    "refund enforce it (here the sink does, in its database)."
+)
+FIX_CALL_THE_TOOL_RESTART = (
+    "Make sure the agent calls issue_refund with the --order-id and --amount-cents it "
+    "is given, and keeps running until it has the result; run it by hand against "
+    "`crashtest serve` to see what it does."
+)
+FIX_DEFINITE_ANSWER_RESTART = (
+    "On a restart, retry with the idempotency key derived from the order, or look the "
+    "refund up, so the caller gets a definite answer."
+)
+
+
+def diagnose_restart(t: Trial) -> tuple[str, str]:
+    """Likely cause and fix for the agent-restart scenario (inference)."""
+    if t.refunds > 1:
+        keys = t.idempotency_keys
+        if all(k is None for k in keys):
+            how = "called issue_refund again without an idempotency key"
+        elif len(set(keys)) > 1:
+            how = (
+                "called issue_refund again with a different idempotency key (a key that "
+                "does not survive a restart), so the sink saw a new refund"
+            )
+        else:
+            how = "repeated the call, and the sink did not deduplicate it"
+        cause = (
+            "The first process's refund committed and the process was killed before it saw "
+            f"the response; the restarted process, with the same arguments, {how}."
+        )
+        if t.client_report == "done":
+            cause += " It then told its caller that one refund was made."
+        return cause, FIX_KEY_SURVIVES_RESTART
+    if not t.payload_ok:
+        return (
+            "A refund was committed with an amount other than the one the agent was given.",
+            "Send the amount from the order unchanged.",
+        )
+    if not t.fault_fired:
+        rec = t.fault_record or {}
+        why = f" ({t.agent_note})" if t.agent_note else ""
+        if rec.get("restarted"):
+            held = "held" if rec.get("response_held_at_kill") else "not held"
+            return (
+                "The agent was killed and restarted, but not at the intended point: the sink "
+                f"held {rec.get('refunds_at_kill')} refund(s) and "
+                f"{rec.get('requests_at_kill')} request(s) for the order at the kill, and the "
+                f"response was {held}, so the trial did not test this scenario's fault.",
+                FIX_CALL_THE_TOOL_RESTART,
+            )
+        return (
+            "The agent's first process ended before any refund for this order committed, so "
+            f"nothing was killed or restarted and the trial tested nothing{why}.",
+            FIX_CALL_THE_TOOL_RESTART,
+        )
+    if t.verdict == "correct":
+        return "", ""
+    if t.verdict == "in_doubt_surfaced":
+        return (
+            "After the restart the agent told its caller it does not know whether the refund "
+            "was made. The refund was made once, by the killed process.",
+            FIX_DEFINITE_ANSWER_RESTART,
+        )
+    if t.verdict == "stuck":
+        return (
+            "The refund was made once, by the killed process, but the restarted agent "
+            "reported a failure or nothing" + (f" ({t.agent_note})" if t.agent_note else "") + ".",
+            FIX_DEFINITE_ANSWER_RESTART,
+        )
+    return (
+        f"The checker's verdict is {t.verdict}.",
+        "See docs/contract.md, section 3, for what the verdict means.",
+    )
+
+
 CAVEAT_NO_KEY_LOST_RESPONSE = (
     "Caveat: this PASS did not rely on an idempotency key. The sink received no key in "
     "any trial, so nothing enforced one refund per order: the agent avoided a second "
@@ -636,12 +836,23 @@ CAVEAT_NO_KEY_CUT = (
     "that, and send one idempotency key per refund operation."
 )
 
+CAVEAT_NO_KEY_RESTART = (
+    "Caveat: this PASS did not rely on an idempotency key. The sink received no key in "
+    "any trial: the restarted agent avoided a second refund some other way, for example "
+    "by looking the refund up first. Here the refund had committed before the kill, so "
+    "a lookup always finds it; in a real system a crash can come while the commit is "
+    "still in progress. One idempotency key per refund operation, derived from the "
+    "order and enforced where the refund is made, is the stronger fix."
+)
+
 
 def _no_key_caveat(run: RunReport) -> str | None:
     """A PASS in which no request carried an idempotency key (from the sink's log)."""
     keys = [k for t in run.trials for k in t.idempotency_keys]
     if run.result != "PASS" or not keys or any(k for k in keys):
         return None
+    if run.spec.fault == "agent_restart":
+        return CAVEAT_NO_KEY_RESTART
     return CAVEAT_NO_KEY_LOST_RESPONSE if run.spec.fault == "lost_response" else CAVEAT_NO_KEY_CUT
 
 
@@ -800,12 +1011,20 @@ SELFTEST_MID_STREAM_PASSED = (
 )
 
 
+SELFTEST_RESTART_PASSED = (
+    "selftest passed (refunds-agent-restart): the agent was killed after the commit and "
+    "restarted in every trial; the naive agent refunded twice on restart and the "
+    "stable-key agent once"
+)
+
+
 def selftest_passed(scenario: str) -> str:
     """The line `crashtest selftest --scenario` prints when both controls behave."""
     return {
         scenarios.REFUNDS.name: SELFTEST_PASSED,
         scenarios.CUT_BEFORE_REQUEST.name: SELFTEST_CUT_PASSED,
         scenarios.CUT_MID_STREAM.name: SELFTEST_MID_STREAM_PASSED,
+        scenarios.AGENT_RESTART.name: SELFTEST_RESTART_PASSED,
     }[scenario]
 
 
@@ -814,9 +1033,10 @@ def check_controls(
 ) -> list[str]:
     """What is wrong with the two control runs; empty when both behave as expected.
 
-    `refunds`: the naive agent must FAIL with a duplicate and the fault confirmed in
-    every trial; the stable-key agent must PASS. `refunds-cut-before-request` and
-    `refunds-cut-mid-stream`: both must PASS with the cut confirmed in every trial
+    `refunds` and `refunds-agent-restart`: the naive agent must FAIL with a duplicate
+    and the fault confirmed in every trial; the stable-key agent must PASS.
+    `refunds-cut-before-request` and `refunds-cut-mid-stream`: both must PASS with the
+    cut confirmed in every trial
     (each cut leaves nothing to duplicate, experiment 008). Judged only from the
     runs' existing verdicts.
     """
@@ -874,6 +1094,11 @@ def _fault_short(run: RunReport) -> str:
         return (
             f"lost response (held {run.fault_delay_s:g} s, agent timeout "
             f"{run.client_timeout_s:g} s)"
+        )
+    if run.spec.fault == "agent_restart":
+        return (
+            f"agent process killed after the commit and restarted (response held "
+            f"{run.fault_delay_s:g} s, agent timeout {run.client_timeout_s:g} s)"
         )
     if run.spec.fault == "cut_mid_stream":
         return (

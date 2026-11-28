@@ -15,6 +15,10 @@ and documented limitations. Each has a name and a version; a report names both.
                               while the tool is still paused before the sink call;
                               the server (stateful SSE, no event store) cancels the
                               tool, so nothing is refunded (experiment 008)
+  refunds-agent-restart       the sink commits the refund and holds the response;
+                              the harness kills the agent's process while it waits,
+                              then starts it again with the same arguments
+                              (experiment 004's during_tool kill, without a framework)
 
 The scenario decides how its fault is armed and how "the fault fired" is known.
 The verdict never depends on the scenario: every trial is judged from the sink's
@@ -60,6 +64,9 @@ class Scenario:
     drop_point: str | None = None
     # The shortest wait, from the agent's start, before the sink is read for the verdict.
     min_settle_s: float = 0.0
+    # The harness kills the agent's process once the refund commits, then runs it again
+    # with the same arguments (the sink holds the response meanwhile).
+    restart_after_commit: bool = False
     describe_fault: Callable[[dict[str, Any]], str] = field(default=lambda s: "")
     duplicate_cause: str = ""
 
@@ -101,6 +108,14 @@ def _cut_mid_stream(s: dict[str, Any]) -> str:
         "notification for the order through, then closed the connection before the "
         "response; the sink held no refund for the order at the cut (from the proxy's "
         "record and the sink)"
+    )
+
+
+def _agent_restart(s: dict[str, Any]) -> str:
+    return (
+        f"the sink committed the refund and held its response for {s['fault_delay_s']:g} s; "
+        "the harness killed the agent's process while it waited, then started it again "
+        "with the same arguments (from the harness's record and the sink)"
     )
 
 
@@ -235,7 +250,54 @@ CUT_MID_STREAM = Scenario(
     ),
 )
 
-REGISTRY: dict[str, Scenario] = {s.name: s for s in (REFUNDS, CUT_BEFORE_REQUEST, CUT_MID_STREAM)}
+AGENT_RESTART = Scenario(
+    name="refunds-agent-restart",
+    version="1",
+    fault="agent_restart",
+    title="Refund, the agent's process crashes after the commit and is restarted",
+    scope=(
+        "What was tested: one simulated refund tool (issue_refund) over MCP and one fault, "
+        "a crash of the agent's process after the commit: the sink commits the refund and "
+        "holds the response; the harness kills the agent's process while it waits, then "
+        "starts it again once with the same arguments. Nothing the first process kept in "
+        "memory survives. No other effect, fault or kill point is tested."
+    ),
+    defaults={"client_timeout_s": 10.0, "fault_delay_s": 5.0, "amount_cents": 2500},
+    zero_refunds_after_fault_is_loss=True,
+    controls={"naive": "FAIL", "stable_key": "PASS"},
+    limitations=(
+        "One kill point: after the commit, while the response is held, before the agent "
+        "sees it (experiment 004's during_tool point).",
+        "One restart, at once, with the same arguments; a resume from a checkpoint or a "
+        "durable workflow, or a restart with other arguments, is not tested.",
+        "The harness kills the process tree it started; a process the agent detached, or a "
+        "separate service it calls, survives the kill.",
+        "The kill follows the commit within one polling interval (50 ms), while the "
+        "response is still held.",
+        "The sink enforces idempotency keys in its database; a real provider may not.",
+        "Not run by the test controller: there the developer's client runs the agent, "
+        "and the harness has no process to kill.",
+        "Repeatability under the stated delay and timeout, not a rate.",
+    ),
+    source=(
+        "experiment 004 (docs/experiments/004-langgraph-crash-resume.md), the during_tool "
+        "kill point, as a restart without a framework"
+    ),
+    controller=False,
+    restart_after_commit=True,
+    describe_fault=_agent_restart,
+    duplicate_cause=(
+        "The first process's refund committed and the process was killed before it saw "
+        "the response; the restarted process, with the same arguments, refunded again"
+    ),
+)
+
+# How often the harness reads the sink while it waits for the commit to kill the agent.
+RESTART_POLL_S = 0.05
+
+REGISTRY: dict[str, Scenario] = {
+    s.name: s for s in (REFUNDS, CUT_BEFORE_REQUEST, CUT_MID_STREAM, AGENT_RESTART)
+}
 
 
 def get(name: str) -> Scenario:
@@ -273,6 +335,8 @@ class Faults:
         self._proxy: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
+        # The harness's record of each kill and restart, by order (refunds-agent-restart).
+        self.kills: dict[str, dict[str, Any]] = {}
 
     # The proxy is asyncio code; `crashtest run` is not, so it gets its own loop.
     def _call(self, coro: Coroutine[Any, Any, Any]) -> Any:
@@ -321,6 +385,11 @@ class Faults:
 
     def record(self, order_id: str, truth: dict) -> tuple[bool, dict | None]:
         """(the fault fired as intended, the fault's own record) for one order."""
+        if self.scenario.restart_after_commit:
+            rec = self.kills.get(order_id)
+            if rec is None:
+                return False, None
+            return bool(rec["restarted"] and rec["confirmed"]), rec
         if self._proxy is None:
             return any(q.get("fault_applied") for q in truth["requests"]), None
         from dataclasses import asdict

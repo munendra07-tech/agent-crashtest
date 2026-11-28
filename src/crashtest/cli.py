@@ -629,9 +629,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=scenarios.names(),
         help="refunds (the reference: a lost response after the commit), "
         "refunds-cut-before-request (the connection is cut before the request reaches the "
-        "server) or refunds-cut-mid-stream (cut after a progress notification, before the "
-        "commit; the server cancels the tool); both cuts from experiment 008. See "
-        "docs/scenarios.md",
+        "server), refunds-cut-mid-stream (cut after a progress notification, before the "
+        "commit; the server cancels the tool), both cuts from experiment 008, or "
+        "refunds-agent-restart (the agent's process is killed after the commit and started "
+        "again with the same arguments). See docs/scenarios.md",
     )
     run.add_argument(
         "--agent",
@@ -658,13 +659,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="the timeout passed to the agent, in seconds (default: the scenario's, 2 s; "
-        "10 s for refunds-cut-mid-stream, whose tool pauses 3 s)",
+        "10 s for refunds-cut-mid-stream, whose tool pauses 3 s, and for "
+        "refunds-agent-restart)",
     )
     run.add_argument(
         "--fault-delay",
         type=float,
         default=5.0,
-        help="seconds the first refund's response is held (default 5; refunds only)",
+        help="seconds the first refund's response is held (default 5; refunds and "
+        "refunds-agent-restart)",
     )
     run.add_argument("--amount-cents", type=int, default=DEFAULT_AMOUNT_CENTS)
     run.add_argument(
@@ -688,8 +691,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=scenarios.names(),
         default="refunds",
         help="whose controls to run (default refunds: the naive agent must FAIL, the "
-        "stable-key one PASS; refunds-cut-before-request and refunds-cut-mid-stream: both "
-        "must PASS, the cut confirmed)",
+        "stable-key one PASS; the same for refunds-agent-restart, with the kill and restart "
+        "confirmed; refunds-cut-before-request and refunds-cut-mid-stream: both must PASS, "
+        "the cut confirmed)",
     )
     selftest.add_argument(
         "--data-dir", default=".crashtest-pgdata", help="where PostgreSQL keeps its data"

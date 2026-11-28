@@ -14,7 +14,7 @@ Next:
 - [ ] Publish to PyPI, so `pip install agent-crashtest[local]` works
 - [ ] First independent tester reports (the goal: 5, on at least 2 setups); share yours in [Discussions](https://github.com/munendra07-tech/agent-crashtest/discussions/16)
 - [ ] Verify the remaining client guides: Claude Code (#18), VS Code or Cursor (#19), Claude Desktop on macOS (#20)
-- [ ] A fourth scenario: the agent's own process crashes after the refund committed and is restarted
+- [x] A fourth scenario: the agent's own process crashes after the refund committed and is restarted (`refunds-agent-restart`, on `main`, not yet released)
 - [ ] More example agents for other clients and frameworks (#9)
 
 Later: a second kind of side effect besides refunds, so the same checks cover more than payments.

@@ -76,7 +76,7 @@ def _run(stack, agent_cmd, agent="a", trials=2, scenario=CUT) -> rr.RunReport:
 
 
 def test_the_registry():
-    assert scenarios.names() == ("refunds", CUT, "refunds-cut-mid-stream")
+    assert scenarios.names() == ("refunds", CUT, "refunds-cut-mid-stream", "refunds-agent-restart")
     for s in scenarios.REGISTRY.values():
         assert s.version and s.fault and s.limitations and s.source and s.scope
         assert set(s.controls) == {"naive", "stable_key"}

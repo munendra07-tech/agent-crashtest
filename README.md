@@ -10,15 +10,16 @@
 
 Agents call tools that move money, send email and write records. When a response is lost or a connection drops mid-call, something usually retries, and the effect can happen twice, or the agent gives up on a refund that never happened. `agent-crashtest` gives your agent a fake refund tool over MCP, breaks the call on purpose, and counts how many refunds actually happened. You get a PASS/FAIL report that says what was observed, the likely cause and how to fix it.
 
-**What it tests, exactly:** one simulated refund tool (`issue_refund`) over MCP, and three faults, called scenarios:
+**What it tests, exactly:** one simulated refund tool (`issue_refund`) over MCP, and four faults, called scenarios:
 
 | Scenario | What breaks | Was a refund made? | What a safe agent does |
 |---|---|---|---|
 | `refunds` (the reference) | The refund commits, then the reply is held past your agent's timeout | Yes | Retries with the same idempotency key, so nothing doubles |
 | `refunds-cut-before-request` | The connection is cut before the call reaches the server | No | Retries, so the refund still happens |
 | `refunds-cut-mid-stream` | A progress update arrives, then the connection is cut before the commit | No | Retries, so the refund still happens |
+| `refunds-agent-restart` | The refund commits, then your agent's process is killed before it sees the reply, and started again with the same arguments | Yes | Sends the same idempotency key after the restart, so nothing doubles |
 
-From the agent's side all three look alike: an error with no answer. One stable idempotency key per refund, enforced where the refund is made, is the fix that is safe in all three. It does not test payment idempotency in general, a real payment provider, or any other effect or fault.
+From the agent's side the three network faults look alike: an error with no answer. The restart is worse: the agent sees nothing, and whatever it kept in memory is gone. One stable idempotency key per refund, derived from the order and enforced where the refund is made, is the fix that is safe in all four. It does not test payment idempotency in general, a real payment provider, or any other effect or fault.
 
 **It is a sandbox.** The tool is a test double: it writes only to a local PostgreSQL database that it starts on your machine, moves no money, and nothing is hosted. Never point it, or an agent under test, at real payment credentials or production systems.
 
@@ -155,7 +156,7 @@ The sink plays the outside world: each row in its `refunds` table is a refund th
     fail-on-duplicate-effect: true
 ```
 
-**Run both scenarios** with `scenario: all` (since 0.3.1). It runs both scenarios, one after the other, and the step's result is the worse of the two. Use it: an agent that reports "done" after an error, without retrying, passes `refunds` alone (the refund had committed) and fails the connection cut (nothing had). `scenario: refunds` stays the default. `scenario: refunds-cut-mid-stream` runs the third scenario on its own; it is not in `all`, because it needs an MCP client that asks for progress, and adding it would change existing builds.
+**Run both scenarios** with `scenario: all` (since 0.3.1). It runs both scenarios, one after the other, and the step's result is the worse of the two. Use it: an agent that reports "done" after an error, without retrying, passes `refunds` alone (the refund had committed) and fails the connection cut (nothing had). `scenario: refunds` stays the default. `scenario: refunds-cut-mid-stream` runs the third scenario on its own, and `scenario: refunds-agent-restart` the fourth; neither is in `all`, because adding them would change existing builds (the mid-stream cut also needs an MCP client that asks for progress).
 
 The Action installs the package with Python 3.12, runs `crashtest run` for the scenario (`refunds` unless you choose another), writes the JUnit report to `crashtest-junit.xml` in the workspace (`crashtest-junit-<scenario>.xml` for the cut) and the Markdown report to the job summary, and fails the step on a duplicate (or lost) refund. With `fail-on-duplicate-effect: false` it reports and passes. Its outputs are `result`, `exit-code` and `junit-file`. The Action does not pass `--fail-on-report-mismatch`, so a WARN (one refund in the sink, but the agent's report was uncertain or contradicted it) exits 0; run `crashtest run refunds --fail-on-report-mismatch` yourself if that should fail the build.
 
@@ -213,7 +214,7 @@ Three steps: start the stack with `crashtest serve`, add the refund server to yo
 
 ## More scenarios
 
-`refunds` (a lost response after the commit) is the reference scenario. Two more come from the project's experiment 008; run them too, because an agent can pass one and fail another.
+`refunds` (a lost response after the commit) is the reference scenario. Two more come from the project's experiment 008, and one from experiment 004; run them too, because an agent can pass one and fail another.
 
 ### The connection cut before the request
 
@@ -231,10 +232,18 @@ crashtest run refunds-cut-mid-stream --agent naive
 
 The tool sends a progress notification, then the proxy cuts the connection before the response, while the tool is still paused before the refund; the server cancels the tool, so nothing is refunded and a retry refunds once. Seeing the call start is not evidence that it finished. Your agent's MCP client must ask for progress (`progress_callback` with the Python client), or the trial is INCONCLUSIVE. One stated server configuration (stateful SSE, no event store), from experiment 008. The test controller runs it too, and the Action takes `scenario: refunds-cut-mid-stream` (not part of `scenario: all`). Details: [docs/scenarios.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/scenarios.md).
 
+### The agent's process crashes after the commit
+
+```powershell
+crashtest run refunds-agent-restart --agent naive
+```
+
+The sink commits the refund and holds the response; the harness kills your agent's process (the whole process tree) while it waits, then runs it again for the same order with the same arguments, as a supervisor or a job queue would. Nothing the first process kept in memory survives: a key generated at start-up, an attempt counter, a note that the call was sent. The naive agent refunds twice (FAIL); the stable-key agent sends `refund-<order_id>` again and gets the stored refund back (PASS). The `check_status_agent.py` example also refunds twice here, because it looks the refund up only after its own call times out, and a restarted process has seen no timeout. Ground truth: the sink's rows plus the harness's record that the process was killed after exactly one refund and one request, with the response still held. `crashtest selftest --scenario refunds-agent-restart` checks the harness for it. The Action takes `scenario: refunds-agent-restart`; the test controller does not run it, because there your own client runs the agent. Details: [docs/scenarios.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/scenarios.md).
+
 ## Limitations
 
 - **Client guides.** Only the Python `mcp` client (stdio and HTTP) and the MCP Inspector's CLI are verified in CI; Claude Desktop was run by hand once on Windows (not macOS); the Claude Code, VS Code, Cursor and Inspector web-UI steps follow those clients' documentation and have not been run yet ([docs/clients/](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/clients/README.md)). `crashtest serve` picks a free port each time unless you fix one with `--mcp-port` (since 0.4.0); otherwise an HTTP client's configuration must be updated after a restart.
-- **Three scenarios.** A refund through one MCP tool, with one of three faults: the first response is lost after the refund commits (`refunds`, the reference), the connection is cut before the request reaches the server (`refunds-cut-before-request`), or it is cut mid-stream, before the commit (`refunds-cut-mid-stream`, one server configuration); both cuts are from experiment 008. Cuts during the effect, crashes of the agent's own process and other effects (bookings, inventory) are not in `crashtest run` yet. See [docs/scenarios.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/scenarios.md) for each scenario's ground truth and limitations.
+- **Four scenarios.** A refund through one MCP tool, with one of four faults: the first response is lost after the refund commits (`refunds`, the reference), the connection is cut before the request reaches the server (`refunds-cut-before-request`), it is cut mid-stream, before the commit (`refunds-cut-mid-stream`, one server configuration), or the agent's process is killed after the commit and restarted once (`refunds-agent-restart`, one kill point); both cuts are from experiment 008, the kill point from experiment 004. Cuts during the effect, other kill points, a resume from a checkpoint and other effects (bookings, inventory) are not in `crashtest run` yet. See [docs/scenarios.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/scenarios.md) for each scenario's ground truth and limitations.
 - **What a PASS shows.** One correct refund per order in the sink, and the agent said `done`. It does not show that the agent received a success or reasoned correctly: the harness sees only the sink and the agent's final report. An agent that says `done` after an error passes `refunds` (the refund landed anyway) and fails `refunds-cut-before-request` (`lost`), so run both.
 - **The agent runs as a script**, once per order, with the arguments above. An agent that needs a model, credentials or a long-running process has to be wrapped in such a script.
 - **A test double, not a payment provider.** A PASS says your agent's retries are safe against this test double, a sink that enforces idempotency keys in its database; it says nothing about whether your real provider does.
