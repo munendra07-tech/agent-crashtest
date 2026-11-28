@@ -28,3 +28,21 @@ A release is published only when all of these hold:
 5. From an empty environment, install from the tag, check `crashtest --version`, and run `crashtest selftest` (and each scenario's selftest).
 
 Never move or delete a published tag. Fix forward with a patch release, as 0.2.1 fixed 0.2.0's Docker build.
+
+## Publishing to PyPI
+
+Optional, after a release's tag exists and its checks above have passed. The `Publish` workflow (`.github/workflows/publish.yml`) builds the tag and uploads it with trusted publishing, so no API token is created or stored. It runs only by hand.
+
+**One-time setup, by the owner** (needs a PyPI account and a TestPyPI account, each with two-factor authentication):
+
+1. On https://test.pypi.org/manage/account/publishing/ add a pending publisher: PyPI project name `agent-crashtest`, owner `munendra07-tech`, repository `agent-crashtest`, workflow `publish.yml`, environment `testpypi`.
+2. Do the same on https://pypi.org/manage/account/publishing/ with environment `pypi`.
+3. In the repository's Settings, Environments, create `testpypi` and `pypi`. For `pypi`, add yourself as a required reviewer, so nothing reaches PyPI without your click.
+
+**Each publish:**
+
+1. Actions, Publish, Run workflow: target `testpypi`, ref the tag (for example `v0.4.1`). The workflow refuses a tag that doesn't match the version in `pyproject.toml`.
+2. From an empty environment: `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "agent-crashtest[local]==<version>"`, then `crashtest --version` and `crashtest selftest`.
+3. If that passes, run it again with target `pypi` and approve the environment when asked. Then check `pip install "agent-crashtest[local]==<version>"` the same way.
+
+A version can be uploaded to PyPI only once, even if it is deleted later. Fix a bad upload with a new patch version.
