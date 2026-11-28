@@ -1,8 +1,27 @@
 # Roadmap
 
-Updated 23 November 2026. Each milestone ends with something measured and written up.
+Updated 29 November 2026. Two tracks: the **tool** (`crashtest`, what you install) and the **research** behind it (milestones M1 to M5 below, each ending with something measured and written up).
 
-## Done
+## The tool
+
+Released (see [CHANGELOG.md](CHANGELOG.md)):
+- [x] 0.1 to 0.2: `crashtest run refunds`, `selftest`, the GitHub Action, PASS/WARN/FAIL/INCONCLUSIVE reports in text, JSON, Markdown and JUnit
+- [x] 0.3: a second scenario, `refunds-cut-before-request`; the test controller; the tool over stdio as well as HTTP; the Action's `scenario: all`
+- [x] 0.4: a third scenario, `refunds-cut-mid-stream`; `serve --mcp-port/--sink-port`; Claude Desktop run by hand once on Windows
+- [x] 0.4.1: an agent that fails before calling the tool is reported once; packaging ready for PyPI
+
+Next:
+- [ ] Publish to PyPI, so `pip install agent-crashtest[local]` works
+- [ ] First independent tester reports (the goal: 5, on at least 2 setups); share yours in [Discussions](https://github.com/munendra07-tech/agent-crashtest/discussions/16)
+- [ ] Verify the remaining client guides: Claude Code (#18), VS Code or Cursor (#19), Claude Desktop on macOS (#20)
+- [ ] A fourth scenario: the agent's own process crashes after the refund committed and is restarted
+- [ ] More example agents for other clients and frameworks (#9)
+
+Later: a second kind of side effect besides refunds, so the same checks cover more than payments.
+
+## The research
+
+### Done
 
 - [x] Prior work read; extend-or-build decision — `docs/related-work.md`
 - [x] Cited issues re-verified; hypotheses H1–H5 — `docs/evidence-check.md`
@@ -16,23 +35,23 @@ Updated 23 November 2026. Each milestone ends with something measured and writte
 - [x] M1: GitHub repository, licence, contributor and security docs, Ruff, mypy, coverage, CI green
 - [x] Harness fix: the fault proxy keeps one sink client and retries a read once after a dropped keep-alive connection (`sink_retries` per trial) — `CHANGELOG.md`
 
-## Order of the open work
+### Order of the open work
 
 1. M3: replicating the crash-path result reported in arXiv 2608.03836 is not scheduled.
 
 Done so far, in order: the GitHub Actions experiment workflow (`.github/workflows/experiment.yml`); 003 and 004 on Linux (003: all 18 cells matched; 004: 26 of 27, where under `async` a kill just after the tool refunded twice without a key, and once on Windows); the timeout-to-delay sweep for 001 and 003 (duplicates only above the timeout); a consistency pass that re-judged every results file with no verdict change; M5 (experiment 006, validated against the sink export); experiment 007 (MCP stream resumption); and experiment 008 (connection cuts before the request and mid-stream), which completes M2. Experiment 007 also showed that 002's four server settings were one transport on the wire, and that in 003 only CrewAI's two transports differed; both write-ups carry dated notes.
 
-## Audit actions
+### Audit actions
 
 - [x] All eight actions in `docs/audits/scientific-audit.md`, section 7; its status table gives each result
 
-## M1 — make it a repository
+### M1 — make it a repository
 
 - [x] Licence (MIT), `CONTRIBUTING.md`, `SECURITY.md`
 - [x] Ruff lint and format, mypy, coverage; all clean
 - [x] GitHub Actions workflow: lint, tests on the local stack, tests on the Docker stack
 
-## M2 — MCP client matrix (hypothesis H3)
+### M2 — MCP client matrix (hypothesis H3)
 
 - [x] Repeat experiment 001 with stateful sessions and SSE responses
 - [x] Add a true connection-drop variant of the K2 fault (TCP proxy that cuts the connection after the commit)
@@ -42,7 +61,7 @@ Done so far, in order: the GitHub Actions experiment workflow (`.github/workflow
 - [x] Stateful SSE server with an event store: does the client resume or replay after a drop? — `docs/experiments/007-mcp-resume.md` (plan: `docs/m2-plan.md`). Result: the reference client resumed and refunded once, even with a naive retry, only under `mode="legacy"` (protocol 2025-11-25) with an event store and a drop after the priming event; by default it negotiates 2026-07-28, which has no resumable streams, and refunded twice
 - [x] Cut the connection mid-stream and before the request arrives, not only after the commit — `docs/experiments/008-mcp-cut-points.md` (plan: `docs/m2-cut-points-plan.md`). Result: a cut before the request, or mid-stream before the commit, left no refund from the first attempt, so even a naive retry refunded once (480 trials on each of Windows and Linux); a cut before the request raised the same exception as one after the commit
 
-## M3 — first framework subject (hypothesis H1)
+### M3 — first framework subject (hypothesis H1)
 
 - [x] Read and quote LangGraph's durability documentation — "What the documentation says" in `docs/experiments/004-langgraph-crash-resume.md`. Every 004 behaviour is documented, except the `async` empty-`next` observation, which is unexplained
 - [x] Scripted model: in-process, inside the LangGraph subject. Not yet the OpenAI-compatible server the architecture specifies, and no existing mock was evaluated first
@@ -52,7 +71,7 @@ Done so far, in order: the GitHub Actions experiment workflow (`.github/workflow
 - [x] Remaining gaps in that report: G5, G7, G9–G11, and the end-of-run re-read from G4
 - [ ] Attempt to replicate the crash-path result reported in arXiv 2608.03836: not scheduled
 
-## M4 — durable-engine axis (hypothesis H2)
+### M4 — durable-engine axis (hypothesis H2)
 
 - [x] Investigation, feasibility probe and plan — `docs/m4-plan.md`. The probe supports H2; it is not a recorded result
 - [x] pydantic-ai + DBOS subject and runner: plain function, `@DBOS.step` and child-workflow tools; four key strategies — `docs/experiments/005-pydantic-ai-dbos.md`. H2 held in two runs
@@ -66,7 +85,7 @@ Done so far, in order: the GitHub Actions experiment workflow (`.github/workflow
 - [x] Shared checker with `in_doubt_surfaced` and `stuck` verdicts — `src/crashtest/checker.py`
 - [x] Result store in PostgreSQL — `src/crashtest/results/`; `python -m crashtest.results --local load`
 
-## M5 — model behaviour (hypotheses H4, H5)
+### M5 — model behaviour (hypotheses H4, H5)
 
 - [x] Pre-registered design and cost estimate — `docs/m5-plan.md`
 - [x] Runner with a fake-client test suite — `src/crashtest/experiment/model_retry.py`
@@ -75,7 +94,7 @@ Done so far, in order: the GitHub Actions experiment workflow (`.github/workflow
 - [x] Validate against the sink's own rows — `docs/experiments/006-validation.md`
 - [x] Compare the run's cost ledger with the provider's billing: $10.35, matched to the cent
 
-## Later
+### Later
 
 - Scoreboard API and static site
 - Nightly matrix across pinned and latest versions
