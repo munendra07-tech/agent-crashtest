@@ -4,6 +4,10 @@
 
 **Crash-test your AI agent's tool calls.** Does your agent refund a customer twice when a tool's response is lost?
 
+<p align="center"><img src="docs/media/demo.gif" alt="Animation: a refund response is lost, the agent retries and the database holds two refunds; then a real agent-crashtest report showing a duplicate for every order" width="800"></p>
+
+<p align="center">▶ <a href="https://github.com/munendra07-tech/agent-crashtest/releases/download/v0.3.1/agent-crashtest-demo-v0.3.1.mp4"><b>Watch the 1:40 demo</b></a>: an animated explainer and a real run on Windows (v0.3.1; synthetic narration).</p>
+
 Agents call tools that move money, send email and write records. When a response is lost or a process dies mid-call, something usually retries, and the effect can happen twice. `agent-crashtest` gives your agent a fake refund tool over MCP, makes the first response go missing, and counts how many refunds actually happened. You get a PASS/FAIL report that says what was observed, the likely cause and how to fix it.
 
 **What it tests, exactly:** one simulated refund tool (`issue_refund`) over MCP, and one fault, a lost response: the sink commits the refund, then withholds the reply past your agent's timeout. It does not test payment idempotency in general, a real payment provider, or any other effect or fault.
