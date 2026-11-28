@@ -6,7 +6,7 @@
 
 <p align="center"><img src="docs/media/demo.gif" alt="Animation: a refund response is lost, the agent retries and the database holds two refunds; then a real agent-crashtest report showing a duplicate for every order" width="800"></p>
 
-<p align="center">▶ <a href="https://github.com/munendra07-tech/agent-crashtest/releases/download/v0.3.1/agent-crashtest-demo-v0.3.1.mp4"><b>Watch the 1:40 demo</b></a>: an animated explainer and a real run on Windows (v0.3.1; synthetic narration).</p>
+<p align="center">▶ <a href="https://github.com/munendra07-tech/agent-crashtest/releases/download/v0.4.0/agent-crashtest-demo-v0.4.0.mp4"><b>Watch the 1:40 demo</b></a>: an animated explainer and a real run on Windows (recorded with v0.3.1; these results are unchanged in v0.4.0; synthetic narration).</p>
 
 Agents call tools that move money, send email and write records. When a response is lost or a process dies mid-call, something usually retries, and the effect can happen twice. `agent-crashtest` gives your agent a fake refund tool over MCP, makes the first response go missing, and counts how many refunds actually happened. You get a PASS/FAIL report that says what was observed, the likely cause and how to fix it.
 
