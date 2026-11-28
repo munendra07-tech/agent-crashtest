@@ -22,6 +22,7 @@ An agent is any script with this contract:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import time
@@ -398,6 +399,16 @@ def trial_from_truth(
 
 # --- diagnosis: the inference, kept apart from the facts -----------------------
 
+FIX_AGENT_ERROR = (
+    "Run the agent script on its own to see the full error and fix it. If it is a "
+    "missing package, the agent's packages are probably installed in another Python "
+    "environment: select that interpreter with `crashtest run --python PATH`."
+)
+CAUSE_AGENT_ERROR = (
+    "The agent script failed before it reached the tool, for example a missing package "
+    "or a configuration error, so no trial tested anything."
+)
+
 FIX_STABLE_KEY = (
     "Derive one idempotency key from the business operation (for example "
     "refund-<order_id>), send the same key on every attempt, and let the system that "
@@ -655,7 +666,18 @@ def summarise(run: RunReport) -> RunReport:
         )
     elif unfired:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
-        run.summary = f"the fault did not fire in trial(s) {_list(unfired)}, so they tested nothing"
+        if t and all(_errored_before_call(x) for x in t):
+            run.summary = (
+                f"the agent exited with an error before calling issue_refund in all "
+                f"{len(t)} trial(s)"
+            )
+            error = _shared_error(t)
+            run.summary += f": {error}" if error else " (the errors differ; see each trial's note)"
+            run.causes, run.fixes = [CAUSE_AGENT_ERROR], [FIX_AGENT_ERROR]
+        else:
+            run.summary = (
+                f"the fault did not fire in trial(s) {_list(unfired)}, so they tested nothing"
+            )
     elif all(x.verdict == "correct" for x in t):
         run.result, run.exit_code = "PASS", EXIT_PASS
         run.summary = f"{len(t)} of {len(t)} trials refunded exactly once (verdict correct)"
@@ -672,6 +694,24 @@ def summarise(run: RunReport) -> RunReport:
             )
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
     return run
+
+
+def _errored_before_call(t: Trial) -> bool:
+    """The agent exited with an error, and no request for the order reached the sink."""
+    return t.agent_exit_code not in (None, 0) and t.requests == 0 and not t.fault_fired
+
+
+def _last_line(note: str) -> str:
+    """The last non-empty line of an agent note, without its "agent exited..." prefix."""
+    note = re.sub(r"^agent exited with code -?\d+: ", "", note.strip())
+    lines = [line.strip() for line in note.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+def _shared_error(trials: list[Trial]) -> str:
+    """The last line of the agents' error when it is the same in every trial, else ""."""
+    errors = {_last_line(t.agent_note) for t in trials}
+    return errors.pop() if len(errors) == 1 else ""
 
 
 def _list(numbers: list[int]) -> str:
@@ -901,7 +941,14 @@ def _observed_lines(run: RunReport) -> list[str]:
 
 
 def _notes(run: RunReport) -> list[str]:
-    return [f"trial {t.number}: {t.agent_note}" for t in run.trials if t.agent_note]
+    """Each trial's agent note, unless the summary already gives the one shared error.
+
+    The JSON and JUnit reports always keep every trial's note.
+    """
+    t = run.trials
+    if t and all(_errored_before_call(x) for x in t) and _shared_error(t):
+        return []
+    return [f"trial {x.number}: {x.agent_note}" for x in t if x.agent_note]
 
 
 def _title(run: RunReport) -> str:

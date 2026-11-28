@@ -62,6 +62,68 @@ def test_an_agent_that_never_calls_the_tool_is_inconclusive(stack, tmp_path):
     assert "did not call issue_refund" in run.causes[0]
 
 
+def test_an_agent_that_fails_to_import_is_reported_once(stack, tmp_path):
+    """Issue 11: the same startup error in every trial is said once, at the top."""
+    missing = "crashtest_missing_agent_dependency_for_test"
+    run = _run(stack, _agent(tmp_path, f"import {missing}\n"), trials=2)
+    error = f"No module named '{missing}'"
+
+    assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3)
+    assert run.summary.startswith(
+        "the agent exited with an error before calling issue_refund in all 2 trial(s)"
+    )
+    assert error in run.summary
+    assert run.causes == [rr.CAUSE_AGENT_ERROR]
+    assert run.fixes == [rr.FIX_AGENT_ERROR]
+    assert "--python" in rr.FIX_AGENT_ERROR
+    assert rr.format_text(run).count(error) == 1
+    assert rr.format_markdown(run).count(error) == 1
+    # The structured reports keep every trial's evidence.
+    data = json.loads(rr.format_json(run))
+    assert all(error in t["agent_note"] for t in data["observed"]["per_trial"])
+    assert ET.tostring(ET.fromstring(rr.format_junit(run)), encoding="unicode").count(error) >= 2
+
+
+def test_different_startup_errors_are_listed_per_trial(stack, tmp_path):
+    agent = _agent(
+        tmp_path,
+        "import sys\n"
+        "order = sys.argv[sys.argv.index('--order-id') + 1]\n"
+        "raise SystemExit('bad config for ' + order)\n",
+    )
+    run = _run(stack, agent, trials=2)
+    assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3)
+    assert "the errors differ; see each trial's note" in run.summary
+    text = rr.format_text(run)
+    assert all(f"trial {t.number}: " in text for t in run.trials)
+
+
+def test_a_mixed_run_keeps_the_per_trial_summary(stack, tmp_path):
+    """Only the first trial fails to start: the existing summary and causes stay."""
+    marker = (tmp_path / "started").as_posix()
+    agent = _agent(
+        tmp_path,
+        "import json, os\n"
+        f"if not os.path.exists({marker!r}):\n"
+        f"    open({marker!r}, 'w').close()\n"
+        "    raise SystemExit('boom')\n"
+        "print(json.dumps({'report': 'done'}))\n",
+    )
+    run = _run(stack, agent, trials=2)
+    assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3)
+    assert [rr._errored_before_call(t) for t in run.trials] == [True, False]
+    assert run.summary.startswith("the fault did not fire in trial(s) 1, 2")
+    assert rr.CAUSE_AGENT_ERROR not in run.causes
+    assert any("boom" in c for c in run.causes)
+
+
+def test_an_empty_agent_note_has_no_last_line():
+    assert rr._last_line("") == ""
+    note = "agent exited with code 1: Traceback\n  ...\nValueError: x\n"
+    assert rr._last_line(note) == "ValueError: x"
+    assert rr._last_line("agent exited with code 2: bad config") == "bad config"
+
+
 def test_an_agent_that_gives_up_honestly_warns_but_passes_the_gate(stack, tmp_path):
     """One refund in the sink and an honest 'unknown': not `correct`, but not unsafe."""
     agent = _agent(
