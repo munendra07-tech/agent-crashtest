@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use agent-crashtest in your work, please cite it as below."
+title: "agent-crashtest: crash-test your AI agent's MCP tool calls"
+type: software
+authors:
+  - name: "Munendra"
+repository-code: "https://github.com/munendra07-tech/agent-crashtest"
+url: "https://github.com/munendra07-tech/agent-crashtest"
+license: MIT
+version: "0.4.0"
+date-released: "2026-11-29"
+keywords:
+  - model-context-protocol
+  - mcp
+  - ai-agents
+  - fault-injection
+  - idempotency
+  - testing
+abstract: >-
+  A local test harness that gives an AI agent a simulated refund tool over MCP,
+  injects a fault (a lost response after the commit, or a connection cut before
+  the commit), and judges from a PostgreSQL ground truth whether the refund
+  happened once, twice or not at all.

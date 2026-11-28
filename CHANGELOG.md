@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Docs: [docs/compare.md](docs/compare.md), which tool for which question; the README opens with a demo GIF and a link to the demo video, and its first screen lists all three scenarios.
+- `CITATION.cff`, so GitHub offers "Cite this repository".
 - **An agent that fails before calling the tool is reported once** (issue 11; based on PR 14 by deosiree). When the agent script exits with an error before any refund request in every trial, for example an `ImportError` because a package is missing in the agent's Python, the summary now says so once, with the error, and the report gives one likely cause and one fix (`--python` to select the interpreter that has the agent's packages). The text and Markdown reports no longer repeat the same error per trial; the JSON and JUnit reports keep every trial's note. When the errors differ, or only some trials fail, the per-trial notes are shown as before. Result and exit code are unchanged (INCONCLUSIVE, 3).
 
 ## 0.4.0 (28 November 2026): a mid-stream cut scenario, fixed ports, Claude Desktop verified by hand
