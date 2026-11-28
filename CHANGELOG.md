@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (prepared, not released): a mid-stream cut scenario, fixed ports, Claude Desktop verified by hand
+
+A minor release. No verdict, checker or contract change: every trial is still judged from the sink's rows by `crashtest.checker`. Existing commands, the Action's `scenario: all` and the first two scenarios' results are unchanged.
+
 
 - **`crashtest serve --mcp-port N` and `--sink-port N`** fix the MCP server's HTTP port and the sink's port, so an HTTP client's configuration (VS Code, Cursor, Claude Code over HTTP) survives a restart. Without them, ports are free ones, as before. A port that is in use, out of range, or given for both is refused before anything starts (exit code 2, with the reason).
 - **`crashtest serve` prints the test controller's command** beside the agent-facing server, labelled "for you, never for the agent".
@@ -11,6 +14,7 @@
 - `crashtest run --client-timeout` now defaults to the scenario's value (2 s, as before, for the first two scenarios).
 - **`crashtest serve` survives a slow PostgreSQL recovery.** After an unclean shutdown (a closed terminal, sleep or power-off), PostgreSQL first recovers its data directory, which on Windows can take longer than the 10 s that pgserver gives `pg_ctl start`; `serve` then failed with a `TimeoutExpired` traceback while the server kept starting in the background. It now says it is waiting and connects once PostgreSQL is ready (up to 3 minutes). Found in a manual Claude Desktop trial.
 - **Claude Desktop: verified by hand on Windows, one trial.** Claude Desktop (Microsoft Store) launched `crashtest mcp --stdio`, listed both tools and called `issue_refund`. The guide now gives the Store version's config location, says to merge `mcpServers` into a file that already has settings, and to switch the tool on in the chat. The trial's result, with what it does not show, is in `docs/clients/claude-desktop.md`. macOS has not been run.
+- Dependencies: `actions/upload-artifact` v7 in the workflows; in `requirements-lock.txt`, fastapi 0.165.0, librt 0.17.0, httpx2 2.16.2, python-multipart 0.0.34 and platformdirs 4.14.8.
 - A slow-response scenario was considered and not added: `refunds` already is one (docs/scenarios.md, docs/decisions.md).
 
 ## 0.3.1 (27 November 2026): the Action runs both scenarios, honest PASS reports, quieter output
