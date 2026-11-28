@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (prepared, not released): a mid-stream cut scenario, fixed ports, Claude Desktop verified by hand
+## 0.4.0 (28 November 2026): a mid-stream cut scenario, fixed ports, Claude Desktop verified by hand
 
 A minor release. No verdict, checker or contract change: every trial is still judged from the sink's rows by `crashtest.checker`. Existing commands, the Action's `scenario: all` and the first two scenarios' results are unchanged.
 
