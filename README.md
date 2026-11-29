@@ -1,6 +1,6 @@
 # agent-crashtest
 
-[![CI](https://github.com/munendra07-tech/agent-crashtest/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/munendra07-tech/agent-crashtest/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/munendra07-tech/agent-crashtest)](https://github.com/munendra07-tech/agent-crashtest/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/munendra07-tech/agent-crashtest/blob/main/LICENSE) [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://github.com/munendra07-tech/agent-crashtest/blob/main/pyproject.toml)
+[![CI](https://github.com/munendra07-tech/agent-crashtest/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/munendra07-tech/agent-crashtest/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/agent-crashtest)](https://pypi.org/project/agent-crashtest/) [![Release](https://img.shields.io/github/v/release/munendra07-tech/agent-crashtest)](https://github.com/munendra07-tech/agent-crashtest/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/munendra07-tech/agent-crashtest/blob/main/LICENSE) [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://github.com/munendra07-tech/agent-crashtest/blob/main/pyproject.toml)
 
 **Crash-test your AI agent's tool calls.** Does your agent refund a customer twice when a tool's response is lost?
 
@@ -17,7 +17,7 @@ Agents call tools that move money, send email and write records. When a response
 | `refunds` (the reference) | The refund commits, then the reply is held past your agent's timeout | Yes | Retries with the same idempotency key, so nothing doubles |
 | `refunds-cut-before-request` | The connection is cut before the call reaches the server | No | Retries, so the refund still happens |
 | `refunds-cut-mid-stream` | A progress update arrives, then the connection is cut before the commit | No | Retries, so the refund still happens |
-| `refunds-agent-restart` | The refund commits, then your agent's process is killed before it sees the reply, and started again with the same arguments | Yes | Sends the same idempotency key after the restart, so nothing doubles |
+| `refunds-agent-restart` (on `main`, in the next release) | The refund commits, then your agent's process is killed before it sees the reply, and started again with the same arguments | Yes | Sends the same idempotency key after the restart, so nothing doubles |
 
 From the agent's side the three network faults look alike: an error with no answer. The restart is worse: the agent sees nothing, and whatever it kept in memory is gone. One stable idempotency key per refund, derived from the order and enforced where the refund is made, is the fix that is safe in all four. It does not test payment idempotency in general, a real payment provider, or any other effect or fault.
 
@@ -29,11 +29,13 @@ A lost response is ordinary: a timeout, a dropped connection, a restarted worker
 
 ## Quickstart
 
-Python 3.12 or later; no Docker needed. Install:
+Python 3.12 or later; no Docker needed. Install from PyPI:
 
 ```powershell
-pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.4.1"
+pip install "agent-crashtest[local]"
 ```
+
+Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.4.1"`.
 
 Before testing your agent, run `crashtest selftest`. It checks that the harness itself works on your machine, using the two example agents as controls (the unsafe one must FAIL with a duplicate in every trial, the safe one must PASS), and takes about 40 seconds:
 
@@ -233,6 +235,8 @@ crashtest run refunds-cut-mid-stream --agent naive
 The tool sends a progress notification, then the proxy cuts the connection before the response, while the tool is still paused before the refund; the server cancels the tool, so nothing is refunded and a retry refunds once. Seeing the call start is not evidence that it finished. Your agent's MCP client must ask for progress (`progress_callback` with the Python client), or the trial is INCONCLUSIVE. One stated server configuration (stateful SSE, no event store), from experiment 008. The test controller runs it too, and the Action takes `scenario: refunds-cut-mid-stream` (not part of `scenario: all`). Details: [docs/scenarios.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/scenarios.md).
 
 ### The agent's process crashes after the commit
+
+On `main`, in the next release: install from a clone (`pip install -e ".[local]"`) to try it now.
 
 ```powershell
 crashtest run refunds-agent-restart --agent naive
