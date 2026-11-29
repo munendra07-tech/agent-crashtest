@@ -259,6 +259,25 @@ def _tail(text: str, limit: int = 300) -> str:
     return text if len(text) <= limit else "..." + text[-limit:]
 
 
+def _sink_truth(sink: httpx.Client, order_id: str) -> dict[str, Any]:
+    """The sink's rows for one order (GET /refunds), read again once on a dropped connection.
+
+    The read changes nothing, so repeating it is safe. A keep-alive connection that sat
+    idle (for example while an agent was killed and restarted) can be closed by the
+    sink just as the harness reuses it; httpx then raises a transport error on a
+    request that never reached the sink.
+    """
+    for attempt in (1, 2):
+        try:
+            r = sink.get("/refunds", params={"order_id": order_id})
+            r.raise_for_status()
+            return dict(r.json())
+        except httpx.TransportError:
+            if attempt == 2:
+                raise
+    raise AssertionError("unreachable")
+
+
 def run_trial(
     number: int,
     *,
@@ -312,9 +331,7 @@ def run_trial(
         settle = started + faults.settle_s(settings) - time.monotonic()
         if settle > 0:
             time.sleep(settle)
-        r = sink.get("/refunds", params={"order_id": order_id})
-        r.raise_for_status()
-        truth = r.json()
+        truth = _sink_truth(sink, order_id)
 
     fired, record = faults.record(order_id, truth)
     return trial_from_truth(
@@ -414,9 +431,7 @@ def _run_killed_after_commit(
             raise SetupError(f"cannot start the agent ({' '.join(argv[:2])}): {exc}") from exc
         timed_out = False
         while proc.poll() is None:
-            truth = sink.get("/refunds", params={"order_id": order_id})
-            truth.raise_for_status()
-            t = truth.json()
+            t = _sink_truth(sink, order_id)
             if t["refunds"]:
                 alive = proc.poll() is None
                 _kill_tree(proc)

@@ -8,6 +8,7 @@ import tomllib
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+import httpx
 import pytest
 
 from crashtest import cli
@@ -396,3 +397,27 @@ def test_the_check_status_agent_passes_with_the_lookup_caveat(stack):
     assert run.trials[0].idempotency_keys == [None]
     assert run.caveats == [rr.CAVEAT_NO_KEY_LOST_RESPONSE]
     assert "nothing to fix" not in rr.format_text(run)
+
+
+def test_a_sink_read_is_retried_once_after_a_dropped_connection():
+    """A keep-alive connection the sink closed while idle must not fail the trial."""
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.params["order_id"])
+        if len(calls) == 1:
+            raise httpx.ReadError("Connection reset by peer", request=request)
+        return httpx.Response(200, json={"order_id": "o", "refunds": [], "requests": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://sink") as sink:
+        assert rr._sink_truth(sink, "o")["refunds"] == []
+    assert calls == ["o", "o"]
+
+
+def test_a_sink_read_fails_after_two_dropped_connections():
+    def handler(request):
+        raise httpx.ReadError("Connection reset by peer", request=request)
+
+    sink = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://sink")
+    with sink, pytest.raises(httpx.ReadError):
+        rr._sink_truth(sink, "o")
