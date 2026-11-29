@@ -112,6 +112,16 @@ def test_both_example_agents_refund_once(stack, agent):
     assert "connection cut mid-stream" in text and "lost response" not in text
 
 
+def test_the_check_status_example_is_cut_and_refunds_once(stack):
+    """Tester report on 0.4.1: the example asked for no progress, so nothing was cut."""
+    example = rr.find_builtin_agent("naive").parent / "check_status_agent.py"
+    run = _run(stack, [sys.executable, str(example)], agent="check_status")
+    assert (run.result, run.exit_code) == ("PASS", 0), run.summary
+    for t in run.trials:
+        assert (t.refunds, t.verdict, t.fault_fired) == (1, "correct", True)
+    assert run.caveats == [rr.CAVEAT_NO_KEY_MID_STREAM]
+
+
 def test_a_client_that_asks_for_no_progress_tests_nothing(stack, tmp_path):
     run = _run(stack, _one_attempt(tmp_path, progress=False, after_error="unknown"), trials=1)
     assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3), run.summary

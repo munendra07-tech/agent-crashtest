@@ -1,6 +1,6 @@
 """Check refund status after a timeout, before retrying the operation.
 
-This passes both scenarios, but a lookup is weaker than an enforced idempotency
+This passes the refunds and both cut scenarios, but a lookup is weaker than an enforced idempotency
 key: in a real system the first request can still commit after the lookup says
 "none" (or another worker can act in between), and the retry then refunds twice.
 Use a lookup on top of a key, not instead of one.
@@ -20,6 +20,10 @@ import json
 from mcp import Client
 
 MAX_ATTEMPTS = 3
+
+
+async def on_progress(progress: float, total: float | None, message: str | None) -> None:
+    """Asking for progress is what makes the server stream; the values are not used."""
 
 
 async def _refund_exists(args: argparse.Namespace) -> bool | None:
@@ -59,7 +63,10 @@ async def refund(args: argparse.Namespace) -> str:
         try:
             async with Client(args.mcp_url) as client:
                 result = await client.call_tool(
-                    "issue_refund", arguments, read_timeout_seconds=args.timeout
+                    "issue_refund",
+                    arguments,
+                    read_timeout_seconds=args.timeout,
+                    progress_callback=on_progress,  # refunds-cut-mid-stream needs a stream
                 )
             return "not_done" if result.is_error else "done"
         except (Exception, BaseExceptionGroup):

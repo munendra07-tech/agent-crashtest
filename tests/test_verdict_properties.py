@@ -271,6 +271,56 @@ def test_the_cut_scenario_has_its_own_caveat():
     assert run.result == "PASS" and run.caveats == [rr.CAVEAT_NO_KEY_CUT]
 
 
+def test_the_mid_stream_cut_has_its_own_caveat():
+    """Tester report on 0.4.1: the mid-stream PASS said the cut came before the request."""
+    run = _keyed([None], scenario="refunds-cut-mid-stream")
+    assert run.result == "PASS" and run.caveats == [rr.CAVEAT_NO_KEY_MID_STREAM]
+    assert "progress notification" in run.caveats[0]
+    assert "cut before the request" not in run.caveats[0]
+
+
+@pytest.mark.parametrize(
+    ("refunds", "headline"),
+    [
+        ([1, 1], "the sink holds exactly one refund per order, "),
+        ([0, 0], "no refund was made in any trial, "),
+        ([1, 0], "no order was refunded more than once, "),
+    ],
+)
+def test_the_warn_headline_states_what_the_sink_holds(refunds, headline):
+    """Tester report on 0.4.1: a WARN with 0 refunds claimed one refund per order."""
+    trials = [
+        rr.Trial(
+            number=i + 1,
+            order_id=f"{ORDER}-{i}",
+            refunds=n,
+            requests=1,
+            idempotency_keys=[None],
+            fault_fired=True,
+            client_report="unknown",
+            report_matches_sink=True,
+            verdict="in_doubt_surfaced",
+            payload_ok=True,
+            agent_exit_code=0,
+            agent_note="",
+            elapsed_s=0.0,
+            zero_refunds_after_fault_is_loss=False,  # as in the cut scenarios
+        )
+        for i, n in enumerate(refunds)
+    ]
+    run = rr.summarise(
+        rr.RunReport(
+            agent="x",
+            trials=trials,
+            client_timeout_s=2,
+            fault_delay_s=5,
+            amount_cents=AMOUNT,
+            scenario="refunds-cut-before-request",
+        )
+    )
+    assert run.result == "WARN" and run.summary.startswith(headline), run.summary
+
+
 def test_a_pass_with_a_key_has_no_caveat():
     run = _keyed(["refund-o", "refund-o"])
     assert run.result == "PASS" and run.caveats == []

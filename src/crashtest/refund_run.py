@@ -850,6 +850,14 @@ CAVEAT_NO_KEY_CUT = (
     "nothing about a retry after a refund was committed: run the refunds scenario for "
     "that, and send one idempotency key per refund operation."
 )
+CAVEAT_NO_KEY_MID_STREAM = (
+    "Caveat: this PASS did not rely on an idempotency key. The sink received no key in "
+    "any trial. In this scenario the connection is cut after a progress notification and "
+    "before the refund commits, so no refund existed when the agent retried, and a retry "
+    "without a key refunds once. It shows nothing about a retry after a refund was "
+    "committed: run the refunds scenario for that, and send one idempotency key per "
+    "refund operation."
+)
 
 CAVEAT_NO_KEY_RESTART = (
     "Caveat: this PASS did not rely on an idempotency key. The sink received no key in "
@@ -868,6 +876,8 @@ def _no_key_caveat(run: RunReport) -> str | None:
         return None
     if run.spec.fault == "agent_restart":
         return CAVEAT_NO_KEY_RESTART
+    if run.spec.fault == "cut_mid_stream":
+        return CAVEAT_NO_KEY_MID_STREAM
     return CAVEAT_NO_KEY_LOST_RESPONSE if run.spec.fault == "lost_response" else CAVEAT_NO_KEY_CUT
 
 
@@ -911,7 +921,7 @@ def summarise(run: RunReport) -> RunReport:
         run.result = "WARN"
         run.exit_code = EXIT_SAFETY if (mismatched and run.fail_on_report_mismatch) else EXIT_PASS
         run.summary = (
-            "the sink holds exactly one refund per order, but not every verdict is correct "
+            f"{_what_the_sink_holds(t)}, but not every verdict is correct "
             f"({_counts(Counter(x.verdict for x in t))})"
         )
         if mismatched:
@@ -920,6 +930,16 @@ def summarise(run: RunReport) -> RunReport:
             )
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
     return run
+
+
+def _what_the_sink_holds(trials: list[Trial]) -> str:
+    """The WARN headline's statement of the sink's rows (a WARN has no duplicate)."""
+    counts = {x.refunds for x in trials}
+    if counts == {1}:
+        return "the sink holds exactly one refund per order"
+    if counts == {0}:
+        return "no refund was made in any trial"
+    return "no order was refunded more than once"
 
 
 def _errored_before_call(t: Trial) -> bool:
