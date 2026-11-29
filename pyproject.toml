@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-crashtest"
-version = "0.4.1"
+version = "0.5.0"
 description = "Crash-test your AI agent's MCP tool calls: after a lost response, did the refund happen once, twice, or not at all?"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -17,7 +17,7 @@ Agents call tools that move money, send email and write records. When a response
 | `refunds` (the reference) | The refund commits, then the reply is held past your agent's timeout | Yes | Retries with the same idempotency key, so nothing doubles |
 | `refunds-cut-before-request` | The connection is cut before the call reaches the server | No | Retries, so the refund still happens |
 | `refunds-cut-mid-stream` | A progress update arrives, then the connection is cut before the commit | No | Retries, so the refund still happens |
-| `refunds-agent-restart` (on `main`, in the next release) | The refund commits, then your agent's process is killed before it sees the reply, and started again with the same arguments | Yes | Sends the same idempotency key after the restart, so nothing doubles |
+| `refunds-agent-restart` (new in 0.5.0) | The refund commits, then your agent's process is killed before it sees the reply, and started again with the same arguments | Yes | Sends the same idempotency key after the restart, so nothing doubles |
 
 From the agent's side the three network faults look alike: an error with no answer. The restart is worse: the agent sees nothing, and whatever it kept in memory is gone. One stable idempotency key per refund, derived from the order and enforced where the refund is made, is the fix that is safe in all four. It does not test payment idempotency in general, a real payment provider, or any other effect or fault.
 
@@ -35,7 +35,7 @@ Python 3.12 or later; no Docker needed. Install from PyPI:
 pip install "agent-crashtest[local]"
 ```
 
-Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.4.1"`.
+Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.5.0"`.
 
 Before testing your agent, run `crashtest selftest`. It checks that the harness itself works on your machine, using the two example agents as controls (the unsafe one must FAIL with a duplicate in every trial, the safe one must PASS), and takes about 40 seconds:
 
@@ -150,7 +150,7 @@ The sink plays the outside world: each row in its `refunds` table is a refund th
 ## In CI: the GitHub Action
 
 ```yaml
-- uses: munendra07-tech/agent-crashtest@v0.4.1
+- uses: munendra07-tech/agent-crashtest@v0.5.0
   with:
     agent: path/to/my_agent.py   # or naive, stable_key
     scenario: all                # both scenarios; the default is refunds
@@ -236,7 +236,7 @@ The tool sends a progress notification, then the proxy cuts the connection befor
 
 ### The agent's process crashes after the commit
 
-On `main`, in the next release: install from a clone (`pip install -e ".[local]"`) to try it now.
+New in 0.5.0.
 
 ```powershell
 crashtest run refunds-agent-restart --agent naive

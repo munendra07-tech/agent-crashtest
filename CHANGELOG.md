@@ -2,13 +2,17 @@
 
 ## Unreleased
 
-Fixes from the first independent tester report on 0.4.1 (five agents, three scenarios, three trials each):
+## 0.5.0 (30 November 2026): an agent-restart scenario, fixes from the first tester report
+
+A fourth scenario, in which the agent's own process crashes after the refund committed and is restarted, and three fixes from the first independent tester report. No verdict, checker or contract change, and no change of result or exit code in the existing scenarios: every trial is still judged from the sink's rows by `crashtest.checker`. Upgrade with `pip install -U "agent-crashtest[local]"`; nothing else to change.
+
+Fixes from the first independent tester report on 0.4.1 (five agents, three scenarios, three trials each; tracked in #21):
 - **A WARN's headline says what the sink holds.** It always said "the sink holds exactly one refund per order", even in a cut scenario where nothing was refunded. It now says "no refund was made in any trial" when every trial has 0 refunds, and "no order was refunded more than once" when the counts differ. The result and exit code are unchanged.
 - **The mid-stream cut has its own caveat.** A PASS without an idempotency key in `refunds-cut-mid-stream` reused the caveat of `refunds-cut-before-request`, which said the connection was cut before the request; it now says the cut came after a progress notification and before the commit.
 - **`examples/check_status_agent.py` asks for progress**, so `refunds-cut-mid-stream` cuts its call. Without a progress callback the fault never fired and the run was INCONCLUSIVE (exit 3). `tests/test_scenario_mid_stream.py` now runs it: one refund per trial, the cut confirmed, PASS with the no-key caveat.
 
 - The harness reads the sink's rows again once when the connection to the sink drops (`httpx.TransportError`). The read changes nothing; an idle keep-alive connection closed by the sink while an agent was killed and restarted had failed a `refunds-agent-restart` test on macOS CI.
-- **On PyPI.** 0.4.1 is published at https://pypi.org/project/agent-crashtest/ (29 November 2026), so `pip install "agent-crashtest[local]"` works; the README's quickstart and `docs/connect-your-client.md` use it, with the Git tag as the alternative.
+- **On PyPI.** Since 0.4.1 (29 November 2026) the package is at https://pypi.org/project/agent-crashtest/, so `pip install "agent-crashtest[local]"` works; the README's quickstart and `docs/connect-your-client.md` use it, with the Git tag as the alternative.
 - **A fourth scenario, `refunds-agent-restart`**: the agent's own process crashes after the commit and is restarted. The sink commits the refund and holds the response; `crashtest run` kills the agent's process tree while it waits (as soon as the sink holds the refund), then runs the agent again once with the same arguments. The verdict comes from the sink, as in every scenario: the naive example agent refunds twice (FAIL), the stable-key agent once (PASS). The fault is confirmed by the harness's record (`fault_record` in the JSON report): at the kill, the sink held exactly one refund and one request for the order, with the response still held. Defaults: a 5 s hold and a 10 s agent timeout, so the first process is waiting, not retrying, when it is killed. `crashtest selftest --scenario refunds-agent-restart` (the naive agent must FAIL with a duplicate, the stable-key one PASS, the kill confirmed in every trial), and the Action takes `scenario: refunds-agent-restart`; `scenario: all` is unchanged. The test controller does not run it (there the developer's client runs the agent, so the harness has no process to kill) and says so. From experiment 004's `during_tool` kill point, without a framework. No verdict or checker change; the other scenarios are unchanged.
 
 ## 0.4.1 (29 November 2026): the first PyPI upload, startup errors reported once

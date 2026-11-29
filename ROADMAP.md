@@ -8,13 +8,12 @@ Released (see [CHANGELOG.md](CHANGELOG.md)):
 - [x] 0.1 to 0.2: `crashtest run refunds`, `selftest`, the GitHub Action, PASS/WARN/FAIL/INCONCLUSIVE reports in text, JSON, Markdown and JUnit
 - [x] 0.3: a second scenario, `refunds-cut-before-request`; the test controller; the tool over stdio as well as HTTP; the Action's `scenario: all`
 - [x] 0.4: a third scenario, `refunds-cut-mid-stream`; `serve --mcp-port/--sink-port`; Claude Desktop run by hand once on Windows
-- [x] 0.4.1: an agent that fails before calling the tool is reported once; packaging ready for PyPI
+- [x] 0.4.1: an agent that fails before calling the tool is reported once; the first PyPI upload
+- [x] 0.5.0: a fourth scenario, `refunds-agent-restart` (the agent's own process crashes after the refund committed and is restarted); fixes from the first independent tester report (#21)
 
 Next:
-- [ ] Publish to PyPI, so `pip install agent-crashtest[local]` works
-- [ ] First independent tester reports (the goal: 5, on at least 2 setups); share yours in [Discussions](https://github.com/munendra07-tech/agent-crashtest/discussions/16)
+- [ ] Independent tester reports (the goal: 5, on at least 2 setups; the first came in for 0.4.1, #21); share yours in [Discussions](https://github.com/munendra07-tech/agent-crashtest/discussions/16)
 - [ ] Verify the remaining client guides: Claude Code (#18), VS Code or Cursor (#19), Claude Desktop on macOS (#20)
-- [x] A fourth scenario: the agent's own process crashes after the refund committed and is restarted (`refunds-agent-restart`, on `main`, not yet released)
 - [ ] More example agents for other clients and frameworks (#9)
 
 Later: a second kind of side effect besides refunds, so the same checks cover more than payments.
