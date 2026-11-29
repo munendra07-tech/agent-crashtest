@@ -1,6 +1,6 @@
 # Releasing
 
-Releases are tagged GitHub releases, and the package is installed from the tag (`pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@vX.Y.Z"`). It is not on PyPI yet. Only the maintainer publishes a release.
+Releases are tagged GitHub releases. From 0.4.1 the package is also on PyPI (`pip install "agent-crashtest[local]"`), uploaded from the tag by the `Publish` workflow (see "Publishing to PyPI" below); it can still be installed from a tag with `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@vX.Y.Z"`. Only the maintainer publishes a release.
 
 ## Gates
 
@@ -31,7 +31,7 @@ Never move or delete a published tag. Fix forward with a patch release, as 0.2.1
 
 ## Publishing to PyPI
 
-Optional, after a release's tag exists and its checks above have passed. The `Publish` workflow (`.github/workflows/publish.yml`) builds the tag and uploads it with trusted publishing, so no API token is created or stored. It runs only by hand.
+After a release's tag exists and its checks above have passed. The trusted publisher and both GitHub environments (`testpypi`, `pypi`, each with the owner as a required reviewer) are set up; 0.4.1 went straight to PyPI (run 46237799155) because the TestPyPI publisher was not, so TestPyPI is optional. The `Publish` workflow (`.github/workflows/publish.yml`) builds the tag and uploads it with trusted publishing, so no API token is created or stored. It runs only by hand.
 
 **One-time setup, by the owner** (needs a PyPI account and a TestPyPI account, each with two-factor authentication):
 
