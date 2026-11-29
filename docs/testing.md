@@ -49,7 +49,7 @@ docker compose down -v
 | The MCP server over stdio and HTTP, the control token, DNS-rebinding protection | `test_mcp_refund.py`, `test_connect_security.py` |
 | The test controller | `test_controller.py` |
 | The sink (the ground truth) | `test_sink.py` |
-| Framework examples (Pydantic AI, LangGraph; scripted models) | `test_framework_examples.py`, skipped unless `CRASHTEST_EXAMPLE_PYDANTIC_AI_PYTHON` / `CRASHTEST_EXAMPLE_LANGGRAPH_PYTHON` point at a Python with that example's requirements (`examples/frameworks/requirements-*.txt`) |
+| Framework examples (Pydantic AI, LangGraph, OpenAI Agents SDK; scripted models) | `test_framework_examples.py`, skipped unless `CRASHTEST_EXAMPLE_PYDANTIC_AI_PYTHON` / `CRASHTEST_EXAMPLE_LANGGRAPH_PYTHON` / `CRASHTEST_EXAMPLE_OPENAI_AGENTS_PYTHON` point at a Python with that example's requirements (`examples/frameworks/requirements-*.txt`) |
 | Triage of Tester reports (`tools/triage_report.py`, the milestone counting rules) | `test_triage_report.py` |
 | Experiment runners and results tables | `test_runner_smoke.py`, `test_crash_runners.py`, `test_results_*.py` and the rest |
 

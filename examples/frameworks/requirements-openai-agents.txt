@@ -1,0 +1,2 @@
+# The OpenAI Agents SDK example's own environment (not a dependency of agent-crashtest).
+openai-agents==0.26.0

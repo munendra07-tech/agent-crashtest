@@ -117,7 +117,7 @@ crashtest run refunds --agent path/to/my_agent.py --trials 10
 
 [`examples/check_status_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/check_status_agent.py) shows another pattern: after a timeout it looks the refund up with the read-only tool `check_refund_status(order_id)` before retrying. It passes `refunds` and both cut scenarios here, but it is weaker than a key. In this test a lookup always sees the refund, because the sink commits before it holds the response. In a real system the first request can still be in flight when the lookup runs and commit after the retry, or another worker can act between the check and the retry: two refunds. Rely on an enforced idempotency key, and use a lookup as an extra on top of it.
 
-Agents built with a framework: [`examples/frameworks/`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/frameworks/README.md) has a Pydantic AI agent and a LangGraph agent, each driven by a scripted model (no API key), each checked in CI (naive FAIL, stable key PASS).
+Agents built with a framework: [`examples/frameworks/`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/frameworks/README.md) has a Pydantic AI agent, a LangGraph agent and an OpenAI Agents SDK agent, each driven by a scripted model (no API key, nothing sent to a model provider), each checked in CI (naive FAIL, stable key PASS).
 
 ### Reports and exit codes
 

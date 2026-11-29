@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **An OpenAI Agents SDK example** (issue #9): `examples/frameworks/openai_agents_agent.py`, an `Agent` run by `Runner.run` with the refund tool through the SDK's own MCP client (`MCPServerStreamableHttp`). Its model is a scripted class implementing the SDK's `Model` interface, and tracing is off, so it needs no OpenAI key and sends nothing to OpenAI. A failed MCP call reaches the model as the tool's output (the SDK's `failure_error_function`), and the model asks again. `REFUND_KEYING=naive` must FAIL with a duplicate and the default stable key must PASS; CI's `framework-examples` job checks both, pinned to openai-agents 0.26.0.
+
 ## 0.5.0 (30 November 2026): an agent-restart scenario, fixes from the first tester report
 
 A fourth scenario, in which the agent's own process crashes after the refund committed and is restarted, and three fixes from the first independent tester report. No verdict, checker or contract change, and no change of result or exit code in the existing scenarios: every trial is still judged from the sink's rows by `crashtest.checker`. Upgrade with `pip install -U "agent-crashtest[local]"`; nothing else to change.

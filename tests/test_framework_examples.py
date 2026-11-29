@@ -5,7 +5,8 @@ examples/frameworks/). Point these variables at that Python to run them; without
 one, its test is skipped:
   CRASHTEST_EXAMPLE_PYDANTIC_AI_PYTHON  pydantic-ai-slim[mcp]==2.68.0
   CRASHTEST_EXAMPLE_LANGGRAPH_PYTHON    langgraph 1.2.22 + langchain-mcp-adapters 0.3.2
-CI's `framework-examples` job sets both, and CRASHTEST_REQUIRE_EXAMPLES so that a
+  CRASHTEST_EXAMPLE_OPENAI_AGENTS_PYTHON  openai-agents==0.26.0
+CI's `framework-examples` job sets all three, and CRASHTEST_REQUIRE_EXAMPLES so that a
 missing one fails instead of skipping. Each example uses a scripted model, so
 no API key is involved; REFUND_KEYING=naive must FAIL (a duplicate) and the
 default, stable_key, must PASS.
@@ -24,6 +25,7 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "frameworks"
 FRAMEWORKS = {
     "pydantic_ai": ("pydantic_ai_agent.py", "CRASHTEST_EXAMPLE_PYDANTIC_AI_PYTHON"),
     "langgraph": ("langgraph_agent.py", "CRASHTEST_EXAMPLE_LANGGRAPH_PYTHON"),
+    "openai_agents": ("openai_agents_agent.py", "CRASHTEST_EXAMPLE_OPENAI_AGENTS_PYTHON"),
 }
 
 
