@@ -215,7 +215,7 @@ Three steps: start the stack with `crashtest serve`, add the refund server to yo
 | MCP Inspector, CLI mode | stdio or HTTP | Verified in CI ([guide](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/clients/mcp-inspector.md)); its web UI has not been run |
 | Claude Desktop | stdio | Verified by hand on Windows, one trial ([guide](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/clients/claude-desktop.md)) |
 | Claude Code | stdio or HTTP | Not yet verified ([guide](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/clients/claude-code.md)) |
-| VS Code, Cursor | HTTP, or stdio | Not yet verified ([guide](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/clients/vscode-cursor.md)) |
+| VS Code, Cursor | HTTP, or stdio | Not yet verified in an editor ([guide](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/clients/vscode-cursor.md), [#19](https://github.com/munendra07-tech/agent-crashtest/issues/19)) |
 
 "Not yet verified" means the setup follows that client's documentation but nobody has run it against agent-crashtest. If you try one, please say whether it worked, with a [Tester report](https://github.com/munendra07-tech/agent-crashtest/issues/new?template=tester_report.yml).
 
