@@ -47,7 +47,7 @@ pytest-cov==7.1.0
 python-dotenv==1.2.4
 python-multipart==0.0.34
 pywin32==312
-PyYAML==6.0.3
+PyYAML==6.0.4
 referencing==0.37.0
 rpds-py==2026.9.1
 ruff==0.17.5
