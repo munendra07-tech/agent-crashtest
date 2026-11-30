@@ -15,6 +15,7 @@ Next:
 - [ ] Independent tester reports (the goal: 5, on at least 2 setups; the first came in for 0.4.1, #21); share yours in [Discussions](https://github.com/munendra07-tech/agent-crashtest/discussions/16)
 - [ ] Verify the remaining client guides: Claude Code (#18), VS Code or Cursor (#19), Claude Desktop on macOS (#20)
 - [ ] More example agents for other clients and frameworks (#9)
+- [ ] A partial-refund scenario: two legitimate refunds on one order, each with its own ID, so a test shows that a key per order is not enough there (from a tester report, December 2026)
 
 Later: a second kind of side effect besides refunds, so the same checks cover more than payments.
 

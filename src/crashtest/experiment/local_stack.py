@@ -135,6 +135,36 @@ def _wait_for_http(url: str, timeout_s: float = 30.0) -> None:
 PG_RECOVERY_WAIT_S = 180.0
 
 
+def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
+    """Name the component, the failed operation and what to try (tester report, Dec 2026).
+
+    The bare error ("Operation not permitted") said nothing about which part failed.
+    """
+    where = f"the bundled PostgreSQL (the pgserver package) could not start in {pgdata_path}"
+    if isinstance(exc, subprocess.CalledProcessError):
+        cmd = exc.cmd if isinstance(exc.cmd, str) else " ".join(map(str, exc.cmd or []))
+        output = exc.stderr or exc.output or b""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", "replace")
+        last = [line for line in str(output).splitlines() if line.strip()][-1:] or [""]
+        what = f"`{cmd}` exited with code {exc.returncode}" + (f": {last[0]}" if last[0] else "")
+    else:
+        reason = exc.strerror or str(exc) if isinstance(exc, OSError) else str(exc)
+        target = getattr(exc, "filename", None)
+        what = f"{type(exc).__name__}: {reason}" + (f" (on {target})" if target else "")
+    hints = []
+    if isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (1, 13):
+        hints.append(
+            "on Linux and macOS it creates a Unix socket and starts processes in that "
+            "directory; a sandbox, container or file system that forbids either causes this"
+        )
+    hints.append("try --data-dir on a local disk you own")
+    log = pgdata_path / "log"
+    if log.exists():
+        hints.append(f"PostgreSQL's own log is in {log}")
+    return f"{where}: {what}. " + "; ".join(hints) + "."
+
+
 def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None = None):
     """Start (or reuse) PostgreSQL in `pgdata_path`, surviving a slow crash recovery.
 
@@ -151,6 +181,8 @@ def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None =
         return pgserver.get_server(str(pgdata_path), cleanup_mode="stop")
     except subprocess.TimeoutExpired:
         pass
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(_postgres_start_error(pgdata_path, exc)) from exc
     # pgserver cached the half-started handle; drop it so the retry builds a new one.
     PostgresServer._instances.pop(pgdata_path, None)
     wait_s = PG_RECOVERY_WAIT_S if recovery_wait_s is None else recovery_wait_s

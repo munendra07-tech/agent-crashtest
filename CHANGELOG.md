@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Changes from the second independent tester report (1 December 2026; OpenAI Agents SDK 0.26.0 example and the v0.5.0 harness on Linux):
+- **A PASS says what it does not verify.** An agent that guessed `done` after the lost reply got the same PASS (`confirmed_success`) as one that knew. The verdicts are unchanged (the harness cannot see what an agent's client received; `docs/decisions.md`), but the report now states three facts apart: the PASS headline reads "one refund committed per order (sink), and the agent reported done (not verified: ...)", the checker line says the agent's `done` is its own word, and the JSON `observed` object and the JUnit properties gain `client_acknowledgement_verified: false`. A WARN's headline now lists what the agent reported, so a CI step can decide whether an honest `unknown` should pass. JSON keys are only added; none is renamed.
+- **A startup failure names PostgreSQL.** When the bundled PostgreSQL (pgserver) cannot start, the error now names it, the failed operation and its path (for example a Unix socket a sandbox forbids), and what to try, instead of a bare "Operation not permitted". A failed `pg_ctl` shows its command and last output line.
+- **The OpenAI Agents SDK example runs with the SDK's default error handler too** (`REFUND_ERROR_HANDLER=sdk_default`), where the model sees only "An error occurred while running the tool."; CI checks naive FAIL and stable key PASS with both handlers. Its docs say plainly that the scripted model chooses to retry: the example shows the consequence of that choice, not how often a live model makes it.
+- **One key per intended refund.** The recommended fix and the README say that `refund-<order_id>` fits an order with one refund; with partial refunds, each intended refund needs its own ID, reused on every attempt.
+
 - **An OpenAI Agents SDK example** (issue #9): `examples/frameworks/openai_agents_agent.py`, an `Agent` run by `Runner.run` with the refund tool through the SDK's own MCP client (`MCPServerStreamableHttp`). Its model is a scripted class implementing the SDK's `Model` interface, and tracing is off, so it needs no OpenAI key and sends nothing to OpenAI. A failed MCP call reaches the model as the tool's output (the SDK's `failure_error_function`), and the model asks again. `REFUND_KEYING=naive` must FAIL with a duplicate and the default stable key must PASS; CI's `framework-examples` job checks both, pinned to openai-agents 0.26.0.
 
 ## 0.5.0 (30 November 2026): an agent-restart scenario, fixes from the first tester report

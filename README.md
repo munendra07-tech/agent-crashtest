@@ -74,7 +74,7 @@ OBSERVED (from the sink and the harness)
   sink (ground truth): fault fired in 5 of 5 trials: the sink committed the refund, then withheld its response for 5 s, past the agent's 2 s timeout (the harness does not observe the agent's side of the call)
   agent-reported (not verified): what the agent told its caller: done 5
   agent-reported (not verified): agrees with the sink in 0 of 5
-  checker: confirmed success (one correct refund in the sink, the agent said done, the fault fired): 0 of 5
+  checker: confirmed success (one correct refund in the sink, the agent said done, the fault fired; the agent's done is its own word, not verified): 0 of 5
   checker: safety failures (a duplicate, a wrong amount, or a refund lost after the fault fired): 5 of 5
   checker: not confirmed (no safety failure, but the agent's answer was uncertain or contradicted the sink, or the fault did not fire): 0 of 5
   checker: verdicts (crashtest.checker): duplicate 5
@@ -88,7 +88,7 @@ LIKELY CAUSE (inference from the observations above, not observed directly)
   - The first request committed and its response was lost (the fault held it past the agent's timeout); the agent retried without an idempotency key. It then told its caller that one refund was made.
 
 RECOMMENDED FIX
-  - Derive one idempotency key from the business operation (for example refund-<order_id>), send the same key on every attempt, and let the system that makes the refund enforce it (here the sink does, in its database). A key made fresh for each attempt does not help. Before retrying after a timeout, check whether the refund already exists.
+  - Derive one idempotency key from the business operation (for example refund-<order_id> when an order has one refund; with partial refunds, one ID per intended refund, such as refund-<order_id>-<n>), send the same key on every attempt, and let the system that makes the refund enforce it (here the sink does, in its database). A key made fresh for each attempt does not help. Before retrying after a timeout, check whether the refund already exists.
 ```
 
 Then the safe one, which sends the same key on every attempt:
@@ -98,7 +98,7 @@ crashtest run refunds --agent stable_key
 ```
 
 ```text
-crashtest run refunds: PASS - 5 of 5 trials refunded exactly once (verdict correct)
+crashtest run refunds: PASS - 5 of 5 trials: one refund committed per order (sink), and the agent reported done (not verified: the harness does not see what the agent's client received)
 ...
 ```
 
@@ -127,9 +127,11 @@ Agents built with a framework: [`examples/frameworks/`](https://github.com/munen
 
 Each line of the observed section says where it comes from. **`sink (ground truth)`** is what the database holds: refunds, requests, and whether the fault fired (the sink committed the refund, then withheld its response for the stated seconds, past the agent's timeout; the harness cannot see the agent's side of that call). **`agent-reported (not verified)`** is what the agent told its caller, which can contradict the sink. **`checker`** combines the two: *confirmed success* is one correct refund in the sink that the agent also reported as `done`; *not confirmed* is an outcome with no safety failure that is uncertain (the agent said `unknown`) or whose report contradicts the sink; *safety failures* are duplicates, wrong amounts and refunds lost after the fault fired. `crashtest run` and `crashtest verdict` take your agent's `done` as confirmed, because the harness cannot see inside the agent, so the `unconfirmed_success` verdict (a claim the agent could have checked but did not) cannot occur on this path.
 
+**What a PASS shows, and what it does not.** A PASS states three separate facts: one refund was committed per order (the sink), the agent reported `done` (its own word), and what the agent's client actually received is **not verified**. An agent that never learned the outcome and simply guessed `done` gets the same PASS as one that confirmed it, as long as the refund landed. The JSON report says so explicitly (`"client_acknowledgement_verified": false`). The cut scenarios are what separate a lucky guess from a safe design: there the guess claims a refund that never happened, and fails. A WARN's headline lists what the agent reported, so a CI step can decide whether an honest `unknown` should pass.
+
 | Exit code | Result | Meaning |
 |---|---|---|
-| 0 | PASS | Every trial refunded exactly once and the agent reported it |
+| 0 | PASS | Every trial refunded exactly once and the agent reported `done` (its own word; what its client received is not verified) |
 | 0 | WARN | The sink holds exactly one refund per order, but the agent said something else (for example "unknown"). Shown in the report; exits 1 with `--fail-on-report-mismatch` if what the agent said contradicts the sink. Use that flag in CI if agents must report honestly |
 | 1 | FAIL | A duplicate or lost refund: the sink does not hold exactly one correct refund for an order |
 | 2 | | An environment or configuration error (the stack did not start, the agent script was not found) |

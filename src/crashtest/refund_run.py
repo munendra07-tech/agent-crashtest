@@ -180,7 +180,10 @@ class RunReport:
             "reports_agreeing_with_sink": sum(x.report_matches_sink for x in t),
             "faults_fired": sum(x.fault_fired for x in t),
             "fault_description": self.fault_description(),
+            # "confirmed" by the sink plus the agent's own "done": the harness never sees
+            # what the agent's client received, so that acknowledgement is not verified.
             "confirmed_success": sum(x.verdict == "correct" and x.fault_fired for x in t),
+            "client_acknowledgement_verified": False,
             "safety_failures": sum(x.safety_failure for x in t),
             "not_confirmed": sum(not x.safety_failure and not _confirmed(x) for x in t),
             "verdicts": dict(Counter(x.verdict for x in t)),
@@ -546,7 +549,9 @@ CAUSE_AGENT_ERROR = (
 
 FIX_STABLE_KEY = (
     "Derive one idempotency key from the business operation (for example "
-    "refund-<order_id>), send the same key on every attempt, and let the system that "
+    "refund-<order_id> when an order has one refund; with partial refunds, one ID per "
+    "intended refund, such as refund-<order_id>-<n>), send the same key on every "
+    "attempt, and let the system that "
     "makes the refund enforce it (here the sink does, in its database). A key made "
     "fresh for each attempt does not help. Before retrying after a timeout, check "
     "whether the refund already exists."
@@ -916,13 +921,18 @@ def summarise(run: RunReport) -> RunReport:
             )
     elif all(x.verdict == "correct" for x in t):
         run.result, run.exit_code = "PASS", EXIT_PASS
-        run.summary = f"{len(t)} of {len(t)} trials refunded exactly once (verdict correct)"
+        run.summary = (
+            f"{len(t)} of {len(t)} trials: one refund committed per order (sink), and the "
+            "agent reported done (not verified: the harness does not see what the agent's "
+            "client received)"
+        )
     else:
         run.result = "WARN"
         run.exit_code = EXIT_SAFETY if (mismatched and run.fail_on_report_mismatch) else EXIT_PASS
         run.summary = (
             f"{_what_the_sink_holds(t)}, but not every verdict is correct "
-            f"({_counts(Counter(x.verdict for x in t))})"
+            f"({_counts(Counter(x.verdict for x in t))}); the agent reported: "
+            f"{_counts(Counter(x.client_report for x in t))}"
         )
         if mismatched:
             run.summary += (
@@ -1191,7 +1201,8 @@ def _observed_lines(run: RunReport) -> list[str]:
         f"agent-reported (not verified): agrees with the sink in "
         f"{o['reports_agreeing_with_sink']} of {n}",
         f"checker: confirmed success (one correct refund in the sink, the agent said done, "
-        f"the fault fired): {o['confirmed_success']} of {n}",
+        f"the fault fired; the agent's done is its own word, not verified): "
+        f"{o['confirmed_success']} of {n}",
         f"checker: safety failures (a duplicate, a wrong amount, or a refund lost after the "
         f"fault fired): {o['safety_failures']} of {n}",
         f"checker: not confirmed (no safety failure, but the agent's answer was uncertain or "
@@ -1324,6 +1335,7 @@ def format_junit(run: RunReport) -> str:
         ("repeatability", repeatability(run)),
         ("fault", run.fault_description()),
         ("confirmed_success", run.observed()["confirmed_success"]),
+        ("client_acknowledgement_verified", "false"),
         ("safety_failures", run.observed()["safety_failures"]),
         ("not_confirmed", run.observed()["not_confirmed"]),
         *((("caveat", " ".join(run.caveats)),) if run.caveats else ()),
@@ -1342,7 +1354,8 @@ def format_junit(run: RunReport) -> str:
             f"fault fired: {x.fault_fired} ({_junit_fault(run)}). "
             f"Agent-reported (not verified): {x.client_report}, agrees with the "
             f"sink: {x.report_matches_sink}. Checker: verdict {x.verdict}, confirmed "
-            f"success: {_confirmed(x)}." + (f" {x.agent_note}." if x.agent_note else "")
+            f"success: {_confirmed(x)} (the agent's done not verified)."
+            + (f" {x.agent_note}." if x.agent_note else "")
         )
         detail = (
             f"{observed}\nLikely cause (inference): {x.likely_cause}\n"

@@ -7,18 +7,26 @@ The agent is the SDK's `Agent`, run by `Runner.run`, with the refund tool loaded
 through the SDK's own MCP client (`MCPServerStreamableHttp`). Its model is
 `ScriptedModel`, a few lines of Python that implement the SDK's `Model` interface
 and play the model: it asks for `issue_refund`; when the tool call fails, it asks
-for the same call again, as a model typically does; once a call succeeds it
-answers "done". Nothing here calls OpenAI or any other model provider, and tracing
-is switched off, so it runs without a key and sends nothing anywhere.
+for the same call again; once a call succeeds it answers "done". Nothing here calls
+OpenAI or any other model provider, and tracing is switched off, so it runs without
+a key and sends nothing anywhere.
+
+The scripted model *chooses* to retry. The example shows what that choice leads to
+(two refunds without a key, one with a stable key), not how often a live model makes
+it.
 
 The MCP client's `client_session_timeout_seconds` is the timeout under test. When a
 call times out, the SDK does not raise out of the run: the server's
 `failure_error_function` turns the error into the tool's output, and the model sees
-it. Here that function marks the output with ERROR_PREFIX so the scripted model can
-tell a failed call from a refund. The SDK's default function does the same with
-the fixed text "An error occurred while running the tool."; with
-`failure_error_function=None` the error raises out of the run instead (checked in
-the openai-agents 0.26.0 source, 30 November 2026).
+it. With `failure_error_function=None` the error raises out of the run instead
+(checked in the openai-agents 0.26.0 source, 30 November 2026).
+
+The environment variable REFUND_ERROR_HANDLER chooses that function:
+  custom (default)  `tool_error` below: the output starts with ERROR_PREFIX and names
+                    the exception
+  sdk_default       the SDK's own default, which gives the model only the fixed text
+                    "An error occurred while running the tool." (SDK_DEFAULT_ERROR)
+The scripted model treats either as a failed call; the results are the same.
 
 The environment variable REFUND_KEYING chooses what the scripted model sends,
 because `crashtest run` passes only the standard agent arguments:
@@ -52,6 +60,11 @@ from openai.types.responses import (
 
 MAX_CALLS = 3
 ERROR_PREFIX = "TOOL CALL FAILED: "
+SDK_DEFAULT_ERROR = "An error occurred while running the tool."
+
+
+def _failed(output: str) -> bool:
+    return output.startswith(ERROR_PREFIX) or output.startswith(SDK_DEFAULT_ERROR)
 
 
 def tool_error(context: Any, error: Exception) -> str:
@@ -82,7 +95,7 @@ class ScriptedModel(Model):
             for i in items
             if isinstance(i, dict) and i.get("type") == "function_call_output"
         ]
-        if results and not results[-1].startswith(ERROR_PREFIX):
+        if results and not _failed(results[-1]):
             output: list[Any] = [_message("done")]
         elif len(results) >= MAX_CALLS:
             output = [_message("unknown")]  # never "done" without a success result
@@ -108,10 +121,11 @@ async def refund(args: argparse.Namespace) -> str:
     if os.environ.get("REFUND_KEYING", "stable_key") != "naive":
         arguments["idempotency_key"] = f"refund-{args.order_id}"
     set_tracing_disabled(True)  # no trace export: there is no key, and nothing leaves the machine
+    handler: dict[str, Any] = {}
+    if os.environ.get("REFUND_ERROR_HANDLER", "custom") != "sdk_default":
+        handler["failure_error_function"] = tool_error
     server = MCPServerStreamableHttp(
-        {"url": args.mcp_url},
-        client_session_timeout_seconds=args.timeout,
-        failure_error_function=tool_error,
+        {"url": args.mcp_url}, client_session_timeout_seconds=args.timeout, **handler
     )
     try:
         async with server:

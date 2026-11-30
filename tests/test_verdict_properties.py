@@ -342,3 +342,19 @@ def test_caveats_never_change_a_result(flag):
         plain = _summarise([_trial(1, combo[0])], flag)
         assert (r.result, r.exit_code, r.summary) == (plain.result, plain.exit_code, plain.summary)
         assert bool(r.caveats) is (r.result == "PASS")
+
+
+def test_a_pass_states_that_the_agents_done_is_not_verified():
+    """Tester report, Dec 2026: a guessed "done" looked like a verified success."""
+    run = _keyed(["refund-o", "refund-o"])
+    assert run.result == "PASS"
+    assert "one refund committed per order (sink)" in run.summary
+    assert "the agent reported done (not verified" in run.summary
+    assert json.loads(rr.format_json(run))["observed"]["client_acknowledgement_verified"] is False
+    assert 'name="client_acknowledgement_verified" value="false"' in rr.format_junit(run)
+    assert "its own word, not verified" in rr.format_text(run)
+
+
+def test_a_warn_headline_lists_what_the_agent_reported():
+    run = _keyed(["refund-o"], verdict="in_doubt_surfaced")
+    assert run.result == "WARN" and run.summary.endswith("the agent reported: done 1")

@@ -26,7 +26,14 @@ FRAMEWORKS = {
     "pydantic_ai": ("pydantic_ai_agent.py", "CRASHTEST_EXAMPLE_PYDANTIC_AI_PYTHON"),
     "langgraph": ("langgraph_agent.py", "CRASHTEST_EXAMPLE_LANGGRAPH_PYTHON"),
     "openai_agents": ("openai_agents_agent.py", "CRASHTEST_EXAMPLE_OPENAI_AGENTS_PYTHON"),
+    # The SDK's own default error handler (only "An error occurred while running the
+    # tool." reaches the model): a tester's check, December 2026.
+    "openai_agents_sdk_default": (
+        "openai_agents_agent.py",
+        "CRASHTEST_EXAMPLE_OPENAI_AGENTS_PYTHON",
+    ),
 }
+EXTRA_ENV = {"openai_agents_sdk_default": {"REFUND_ERROR_HANDLER": "sdk_default"}}
 
 
 @pytest.mark.parametrize("framework", sorted(FRAMEWORKS))
@@ -41,6 +48,8 @@ def test_framework_example(stack, monkeypatch, framework, keying, result, verdic
     if not python:
         pytest.skip(f"set {env} to a Python with the {framework} example's requirements")
     monkeypatch.setenv("REFUND_KEYING", keying)
+    for name, value in EXTRA_ENV.get(framework, {}).items():
+        monkeypatch.setenv(name, value)
     run = rr.run_refunds(
         agent=f"{framework}-{keying}",
         agent_cmd=[python, str(EXAMPLES / script)],

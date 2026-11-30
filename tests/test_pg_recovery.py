@@ -61,3 +61,30 @@ def test_normal_start_is_unchanged(tmp_path):
             return "server"
 
     assert local_stack._start_postgres(_Ok(), tmp_path) == "server"
+
+
+class _Fails:
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+
+    def get_server(self, pgdata, cleanup_mode):
+        raise self.exc
+
+
+def test_a_refused_socket_names_postgres_the_operation_and_a_fix(tmp_path):
+    """Tester report, Dec 2026: a bare "Operation not permitted" named no component."""
+    exc = PermissionError(1, "Operation not permitted", str(tmp_path / ".s.PGSQL.5432"))
+    with pytest.raises(RuntimeError) as info:
+        local_stack._start_postgres(_Fails(exc), tmp_path)
+    msg = str(info.value)
+    assert "bundled PostgreSQL (the pgserver package) could not start" in msg
+    assert "PermissionError: Operation not permitted" in msg and ".s.PGSQL.5432" in msg
+    assert "Unix socket" in msg and "--data-dir" in msg
+
+
+def test_a_failed_pg_ctl_shows_its_command_and_last_line(tmp_path):
+    exc = subprocess.CalledProcessError(1, ["pg_ctl", "start"], stderr=b"x\nFATAL: no space left\n")
+    with pytest.raises(
+        RuntimeError, match=r"`pg_ctl start` exited with code 1: FATAL: no space left"
+    ):
+        local_stack._start_postgres(_Fails(exc), tmp_path)
