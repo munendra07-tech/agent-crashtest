@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Changes from the second independent tester report (1 December 2026; OpenAI Agents SDK 0.26.0 example and the v0.5.0 harness on Linux):
+Changes from the second independent tester report, by Sai (1 December 2026; OpenAI Agents SDK 0.26.0 example and the v0.5.0 harness on Linux; #22). Thank you, Sai:
 - **A PASS says what it does not verify.** An agent that guessed `done` after the lost reply got the same PASS (`confirmed_success`) as one that knew. The verdicts are unchanged (the harness cannot see what an agent's client received; `docs/decisions.md`), but the report now states three facts apart: the PASS headline reads "one refund committed per order (sink), and the agent reported done (not verified: ...)", the checker line says the agent's `done` is its own word, and the JSON `observed` object and the JUnit properties gain `client_acknowledgement_verified: false`. A WARN's headline now lists what the agent reported, so a CI step can decide whether an honest `unknown` should pass. JSON keys are only added; none is renamed.
 - **A startup failure names PostgreSQL.** When the bundled PostgreSQL (pgserver) cannot start, the error now names it, the failed operation and its path (for example a Unix socket a sandbox forbids), and what to try, instead of a bare "Operation not permitted". A failed `pg_ctl` shows its command and last output line.
 - **The OpenAI Agents SDK example runs with the SDK's default error handler too** (`REFUND_ERROR_HANDLER=sdk_default`), where the model sees only "An error occurred while running the tool."; CI checks naive FAIL and stable key PASS with both handlers. Its docs say plainly that the scripted model chooses to retry: the example shows the consequence of that choice, not how often a live model makes it.
