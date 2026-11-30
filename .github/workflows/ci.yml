@@ -317,7 +317,8 @@ jobs:
             test -f "$f"
             grep -q 'name="result" value="PASS"' "$f"
           done
-          grep -q 'scenarios run (scenario input: every)' "$GITHUB_STEP_SUMMARY"
+          # (The job summary table is written to the Action step's own summary file,
+          # which later steps cannot read; the scenarios output above lists the same runs.)
       - name: Check the outputs
         env:
           LAZY_REFUNDS: ${{ steps.lazy_refunds.outputs.result }}
