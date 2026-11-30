@@ -39,6 +39,8 @@ pip install "agent-crashtest[local]"
 
 Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.5.0"`.
 
+**Install it in its own environment**, not in your agent's project: agent-crashtest needs `mcp` 2.x, and pip will upgrade (or downgrade) packages that your project pins, which can break it. A fresh virtual environment (`python -m venv .venv-crashtest`), or `pipx install "agent-crashtest[local]"`, keeps them apart. Your agent still runs with its own Python and packages: pass `--python path/to/your/project/venv/bin/python` to `crashtest run`. If pip already changed your project's environment, reinstall your project's own requirements there (for example `pip install -r requirements.txt`).
+
 Before testing your agent, run `crashtest selftest`. It checks that the harness itself works on your machine, using the two example agents as controls (the unsafe one must FAIL with a duplicate in every trial, the safe one must PASS), and takes about 40 seconds:
 
 ```powershell
