@@ -19,6 +19,7 @@ The environment variable REFUND_KEYING chooses what the scripted model sends,
 because `crashtest run` passes only the standard agent arguments:
   stable_key (default)  idempotency_key "refund-<order id>" on every call: PASS
   naive                 no key: the repeated call refunds again: FAIL (a duplicate)
+Any other value stops the script with exit code 2 before it connects.
 
 Same contract as examples/stable_key_agent.py: --mcp-url, --order-id,
 --amount-cents, --timeout; the last stdout line is {"report": ...}.
@@ -31,6 +32,7 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 from datetime import timedelta
 from typing import Any
 
@@ -41,6 +43,26 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.prebuilt import ToolNode, create_react_agent
 
 MAX_CALLS = 3
+NAME = "langgraph_agent"
+
+KEYINGS = ("stable_key", "naive")
+
+
+def keying() -> str:
+    """REFUND_KEYING: stable_key when unset; any other value than those listed is refused.
+
+    A typo (for example "naiev") must not quietly run the stable-key configuration.
+    """
+    value = os.environ.get("REFUND_KEYING", "stable_key")
+    if value not in KEYINGS:
+        print(
+            f"{NAME}: REFUND_KEYING={value!r} is not supported; use one of: "
+            f"{', '.join(KEYINGS)} (unset means stable_key)",
+            file=sys.stderr,
+        )
+        sys.exit(2)  # before any connection, so no refund request is sent
+    print(f"{NAME}: REFUND_KEYING={value}", file=sys.stderr)
+    return value
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -69,7 +91,7 @@ class ScriptedChatModel(BaseChatModel):
 
 async def refund(args: argparse.Namespace) -> str:
     arguments: dict[str, Any] = {"order_id": args.order_id, "amount_cents": args.amount_cents}
-    if os.environ.get("REFUND_KEYING", "stable_key") != "naive":
+    if keying() == "stable_key":
         arguments["idempotency_key"] = f"refund-{args.order_id}"
     client = MultiServerMCPClient(
         {

@@ -82,6 +82,25 @@ def test_a_refused_socket_names_postgres_the_operation_and_a_fix(tmp_path):
     assert "Unix socket" in msg and "--data-dir" in msg
 
 
+def test_a_socket_refused_before_any_path_does_not_promise_a_data_dir_fix(tmp_path):
+    """Sai's retest, Dec 2026: socket creation failed with no file name, and a fresh
+    writable --data-dir did not help; the advice must not imply that it would."""
+    exc = PermissionError(1, "Operation not permitted")  # no filename: before any bind
+    with pytest.raises(RuntimeError) as info:
+        local_stack._start_postgres(_Fails(exc), tmp_path)
+    msg = str(info.value)
+    assert "PermissionError: Operation not permitted." in msg  # no invented path
+    assert "whatever the data directory" in msg and "where Unix sockets are allowed" in msg
+    assert "no TCP-only database option yet" in msg
+    assert "try --data-dir on a local disk you own" not in msg
+
+
+def test_other_start_errors_keep_the_data_dir_hint(tmp_path):
+    exc = OSError(28, "No space left on device", str(tmp_path))
+    with pytest.raises(RuntimeError, match="try --data-dir on a local disk you own"):
+        local_stack._start_postgres(_Fails(exc), tmp_path)
+
+
 def test_a_failed_pg_ctl_shows_its_command_and_last_line(tmp_path):
     exc = subprocess.CalledProcessError(1, ["pg_ctl", "start"], stderr=b"x\nFATAL: no space left\n")
     with pytest.raises(

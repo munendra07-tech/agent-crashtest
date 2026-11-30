@@ -16,7 +16,9 @@ An agent is any script with this contract:
   arguments  --mcp-url URL --order-id ID --amount-cents N --timeout SECONDS
   stdout     the last line is one JSON object whose "report" is what the agent
              told its caller about the refund: "done", "unknown" or "not_done".
-             Anything else, or no such line, counts as "none".
+             Anything else, or no such line, counts as "none". An optional
+             "detail" string (why the agent reported what it did) becomes the
+             trial's note, marked as the agent's own words.
 """
 
 from __future__ import annotations
@@ -183,6 +185,9 @@ class RunReport:
             # "confirmed" by the sink plus the agent's own "done": the harness never sees
             # what the agent's client received, so that acknowledgement is not verified.
             "confirmed_success": sum(x.verdict == "correct" and x.fault_fired for x in t),
+            # The same count under a name that says what it is (a tester's report,
+            # December 2026); confirmed_success stays for existing consumers.
+            "correct_and_reported_done": sum(_confirmed(x) for x in t),
             "client_acknowledgement_verified": False,
             "safety_failures": sum(x.safety_failure for x in t),
             "not_confirmed": sum(not x.safety_failure and not _confirmed(x) for x in t),
@@ -257,6 +262,22 @@ def _client_report(stdout: str) -> str:
     return "none"
 
 
+def _agent_detail(stdout: str, limit: int = 300) -> str:
+    """The optional "detail" in the agent's last JSON line: why it reported what it did.
+
+    The agent's own words, kept as its note (one line, cut to `limit`); "" when absent.
+    """
+    for line in reversed(stdout.strip().splitlines()):
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("detail"), str):
+            return " ".join(obj["detail"].split())[:limit]
+        break
+    return ""
+
+
 def _tail(text: str, limit: int = 300) -> str:
     text = text.strip()
     return text if len(text) <= limit else "..." + text[-limit:]
@@ -327,6 +348,8 @@ def run_trial(
             )
         else:
             exit_code, stdout, note = _run_agent(argv, agent_timeout_s)
+        if not note and (detail := _agent_detail(stdout)):
+            note = f"agent detail: {detail}"
         elapsed = time.monotonic() - started
 
         # A held response is released after fault_delay_s. Read the sink once
@@ -1200,9 +1223,10 @@ def _observed_lines(run: RunReport) -> list[str]:
         f"{_counts(Counter(o['client_reports']))}",
         f"agent-reported (not verified): agrees with the sink in "
         f"{o['reports_agreeing_with_sink']} of {n}",
-        f"checker: confirmed success (one correct refund in the sink, the agent said done, "
-        f"the fault fired; the agent's done is its own word, not verified): "
-        f"{o['confirmed_success']} of {n}",
+        f"checker: correct and reported done (one correct refund in the sink, the agent "
+        f"said done, the fault fired; the agent's done is its own word, not verified; "
+        f"JSON correct_and_reported_done, also confirmed_success): "
+        f"{o['correct_and_reported_done']} of {n}",
         f"checker: safety failures (a duplicate, a wrong amount, or a refund lost after the "
         f"fault fired): {o['safety_failures']} of {n}",
         f"checker: not confirmed (no safety failure, but the agent's answer was uncertain or "
@@ -1335,6 +1359,7 @@ def format_junit(run: RunReport) -> str:
         ("repeatability", repeatability(run)),
         ("fault", run.fault_description()),
         ("confirmed_success", run.observed()["confirmed_success"]),
+        ("correct_and_reported_done", run.observed()["correct_and_reported_done"]),
         ("client_acknowledgement_verified", "false"),
         ("safety_failures", run.observed()["safety_failures"]),
         ("not_confirmed", run.observed()["not_confirmed"]),
@@ -1353,8 +1378,8 @@ def format_junit(run: RunReport) -> str:
             f"Observed. Sink (ground truth): {x.refunds} refund(s), {x.requests} request(s), "
             f"fault fired: {x.fault_fired} ({_junit_fault(run)}). "
             f"Agent-reported (not verified): {x.client_report}, agrees with the "
-            f"sink: {x.report_matches_sink}. Checker: verdict {x.verdict}, confirmed "
-            f"success: {_confirmed(x)} (the agent's done not verified)."
+            f"sink: {x.report_matches_sink}. Checker: verdict {x.verdict}, correct "
+            f"and reported done: {_confirmed(x)} (the agent's done not verified)."
             + (f" {x.agent_note}." if x.agent_note else "")
         )
         detail = (

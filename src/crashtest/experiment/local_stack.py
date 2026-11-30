@@ -154,11 +154,18 @@ def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
         what = f"{type(exc).__name__}: {reason}" + (f" (on {target})" if target else "")
     hints = []
     if isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (1, 13):
+        # pgserver on Linux and macOS turns TCP off (-h "") and serves only a Unix socket
+        # in a directory it picks itself, so the data directory is not the whole story.
         hints.append(
-            "on Linux and macOS it creates a Unix socket and starts processes in that "
-            "directory; a sandbox, container or file system that forbids either causes this"
+            "on Linux and macOS pgserver serves PostgreSQL only over a Unix socket (no "
+            "TCP), so an environment that forbids Unix sockets or starting processes (some "
+            "sandboxes and containers) causes this whatever the data directory; if a fresh, "
+            "writable --data-dir gives the same error, run crashtest where Unix sockets are "
+            "allowed (a normal user shell, a VM, or a container that permits them). "
+            "crashtest run and selftest have no TCP-only database option yet"
         )
-    hints.append("try --data-dir on a local disk you own")
+    else:
+        hints.append("try --data-dir on a local disk you own")
     log = pgdata_path / "log"
     if log.exists():
         hints.append(f"PostgreSQL's own log is in {log}")

@@ -28,6 +28,16 @@ The environment variable REFUND_ERROR_HANDLER chooses that function:
                     "An error occurred while running the tool." (SDK_DEFAULT_ERROR)
 The scripted model treats either as a failed call; the results are the same.
 
+Both variables are checked before anything else runs: unset means the default, and
+any other value than those listed (a typo such as "naiev" or "sdk-default", or an
+empty value) stops the script with exit code 2 before it connects or sends a
+refund, so a misspelt setting cannot quietly run the other configuration. The
+chosen settings are printed on stderr.
+
+When the agent cannot tell the caller "done", its JSON line also carries "detail":
+which stage failed (connect, run or close) and the exception's type, or how many
+tool calls failed. Exception messages are left out, so nothing secret is printed.
+
 The environment variable REFUND_KEYING chooses what the scripted model sends,
 because `crashtest run` passes only the standard agent arguments:
   stable_key (default)  idempotency_key "refund-<order id>" on every call: PASS
@@ -44,7 +54,8 @@ import argparse
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
+import sys
+from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 from agents import Agent, Runner, set_tracing_disabled
@@ -59,6 +70,10 @@ from openai.types.responses import (
 )
 
 MAX_CALLS = 3
+SETTINGS = {
+    "REFUND_KEYING": ("stable_key", ("stable_key", "naive")),
+    "REFUND_ERROR_HANDLER": ("custom", ("custom", "sdk_default")),
+}
 ERROR_PREFIX = "TOOL CALL FAILED: "
 SDK_DEFAULT_ERROR = "An error occurred while running the tool."
 
@@ -82,11 +97,41 @@ def _message(text: str) -> ResponseOutputMessage:
     )
 
 
+def settings(environ: Mapping[str, str] = os.environ) -> dict[str, str]:
+    """REFUND_KEYING and REFUND_ERROR_HANDLER: the default when unset, else a listed value.
+
+    Raises ValueError naming the variable, the value and the accepted values.
+    """
+    chosen = {}
+    for name, (default, accepted) in SETTINGS.items():
+        value = environ.get(name, default)
+        if value not in accepted:
+            raise ValueError(
+                f"{name}={value!r} is not supported; use one of: "
+                f"{', '.join(accepted)} (unset means {default})"
+            )
+        chosen[name] = value
+    return chosen
+
+
+def _kind(exc: BaseException) -> str:
+    """The exception's type, and inside an exception group the first inner one's."""
+    name = type(exc).__name__
+    if isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        name = f"{name}({_kind(exc.exceptions[0])})"
+    # The SDK wraps the client's error (raise ... from, or raised while handling it).
+    cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    if cause is not None:
+        name = f"{name}, caused by {_kind(cause)}"
+    return name
+
+
 class ScriptedModel(Model):
     """Plays the model: call issue_refund until one call succeeds, then say done."""
 
     def __init__(self, arguments: dict[str, Any]) -> None:
         self.arguments = arguments
+        self.failed_calls = 0
 
     async def get_response(self, system_instructions, input, *args: Any, **kwargs: Any):  # noqa: A002
         items = input if isinstance(input, list) else []
@@ -95,6 +140,7 @@ class ScriptedModel(Model):
             for i in items
             if isinstance(i, dict) and i.get("type") == "function_call_output"
         ]
+        self.failed_calls = sum(_failed(r) for r in results)
         if results and not _failed(results[-1]):
             output: list[Any] = [_message("done")]
         elif len(results) >= MAX_CALLS:
@@ -116,30 +162,42 @@ class ScriptedModel(Model):
         raise NotImplementedError("this example runs without streaming")
 
 
-async def refund(args: argparse.Namespace) -> str:
+async def refund(args: argparse.Namespace, chosen: dict[str, str]) -> dict[str, str]:
+    """The agent's JSON line: its report, and on anything but "done" a detail."""
     arguments: dict[str, Any] = {"order_id": args.order_id, "amount_cents": args.amount_cents}
-    if os.environ.get("REFUND_KEYING", "stable_key") != "naive":
+    if chosen["REFUND_KEYING"] == "stable_key":
         arguments["idempotency_key"] = f"refund-{args.order_id}"
     set_tracing_disabled(True)  # no trace export: there is no key, and nothing leaves the machine
     handler: dict[str, Any] = {}
-    if os.environ.get("REFUND_ERROR_HANDLER", "custom") != "sdk_default":
+    if chosen["REFUND_ERROR_HANDLER"] == "custom":
         handler["failure_error_function"] = tool_error
     server = MCPServerStreamableHttp(
         {"url": args.mcp_url}, client_session_timeout_seconds=args.timeout, **handler
     )
+    model = ScriptedModel(arguments)
+    stage = "connect"
     try:
         async with server:
+            stage = "run"
             agent = Agent(
                 name="refunds",
                 instructions="Refund the order once.",
-                model=ScriptedModel(arguments),
+                model=model,
                 mcp_servers=[server],
             )
             result = await Runner.run(agent, "Refund this order once.", max_turns=MAX_CALLS + 2)
-    except (Exception, BaseExceptionGroup):
-        return "unknown"
-    answer = str(result.final_output)
-    return answer if answer in ("done", "unknown") else "not_done"
+            stage = "close"
+    except (Exception, BaseExceptionGroup) as exc:
+        if stage == "close":  # the run finished; only closing the MCP session failed
+            answer = str(result.final_output)
+        else:
+            return {"report": "unknown", "detail": f"{stage} failed: {_kind(exc)}"}
+    else:
+        answer = str(result.final_output)
+    out = {"report": answer if answer in ("done", "unknown") else "not_done"}
+    if out["report"] != "done" and model.failed_calls:
+        out["detail"] = f"issue_refund failed {model.failed_calls} time(s); the model gave up"
+    return out
 
 
 def main() -> None:
@@ -149,7 +207,16 @@ def main() -> None:
     parser.add_argument("--amount-cents", type=int, default=2500)
     parser.add_argument("--timeout", type=float, default=2.0)
     args = parser.parse_args()
-    print(json.dumps({"report": asyncio.run(refund(args))}))
+    try:
+        chosen = settings()
+    except ValueError as exc:
+        print(f"openai_agents_agent: {exc}", file=sys.stderr)
+        sys.exit(2)  # before any connection, so no refund request is sent
+    print(
+        "openai_agents_agent: " + ", ".join(f"{k}={v}" for k, v in chosen.items()),
+        file=sys.stderr,
+    )
+    print(json.dumps(asyncio.run(refund(args, chosen))))
 
 
 if __name__ == "__main__":

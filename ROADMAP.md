@@ -16,6 +16,8 @@ Next:
 - [ ] Verify the remaining client guides: Claude Code (#18), VS Code or Cursor (#19), Claude Desktop on macOS (#20)
 - [ ] More example agents for other clients and frameworks (#9)
 - [ ] A partial-refund scenario: two legitimate refunds on one order, each with its own ID, so a test shows that a key per order is not enough there (from a tester report, December 2026)
+- [ ] Independent workers: two workers on the same refund job must derive the same key (Sai's proposal; design in [docs/proposals/independent-workers.md](docs/proposals/independent-workers.md))
+- [ ] A database option for `run` and `selftest` that uses an existing PostgreSQL over TCP, for environments that forbid Unix sockets (a tester ran the stack that way by hand)
 
 Later: a second kind of side effect besides refunds, so the same checks cover more than payments.
 

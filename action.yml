@@ -2,8 +2,9 @@ name: agent-crashtest refunds
 description: >-
   Run an agent against one simulated refund tool over MCP (a test double writing to a
   local PostgreSQL; no real money) under a fault (by default a lost response after the
-  refund commits; scenario: all adds a connection cut before the request), and fail the
-  build if the agent refunds twice or loses the refund. A custom agent script runs inside the job, with the
+  refund commits; scenario: all adds a connection cut before the request, and scenario:
+  every runs all four scenarios), and fail the build if the agent refunds twice or loses
+  the refund. The job summary lists exactly which scenarios ran. A custom agent script runs inside the job, with the
   environment the workflow gives it: do not give it secrets or production credentials
   it does not need. The Action passes none.
 branding:
@@ -26,7 +27,11 @@ inputs:
       process is killed after the commit and started again with the same arguments), or
       all (refunds and refunds-cut-before-request, one after the other; the result is the
       worst of the two; not the mid-stream cut or the restart, so existing builds do not
-      change). Use all: an agent that reports "done" after an error without retrying passes refunds alone, and fails the cut.
+      change), or every (all four scenarios, one after the other: refunds,
+      refunds-cut-before-request, refunds-cut-mid-stream, refunds-agent-restart; the
+      result is the worst of the four; the agent's MCP client must ask for progress, or the
+      mid-stream cut is INCONCLUSIVE). Use all at least: an agent that reports "done" after
+      an error without retrying passes refunds alone, and fails the cut.
     required: false
     default: refunds
   trials:
@@ -44,20 +49,26 @@ inputs:
 outputs:
   result:
     description: >-
-      PASS, FAIL, WARN or INCONCLUSIVE (empty on an environment error); with scenario all,
-      the worst of the scenarios' results (FAIL, then INCONCLUSIVE, then WARN, then PASS).
+      PASS, FAIL, WARN or INCONCLUSIVE (empty on an environment error); with scenario all
+      or every, the worst of the scenarios' results (FAIL, then INCONCLUSIVE, then WARN,
+      then PASS).
     value: ${{ steps.run.outputs.result }}
   exit-code:
     description: >-
-      The exit code of crashtest run (0, 1, 2 or 3); with scenario all, the most serious
-      (an environment error, then 3, then 1, then 0).
+      The exit code of crashtest run (0, 1, 2 or 3); with scenario all or every, the most
+      serious (an environment error, then 3, then 1, then 0).
     value: ${{ steps.run.outputs.exit-code }}
   junit-file:
     description: >-
       The JUnit XML report, one test case per trial: crashtest-junit.xml in the workspace
       for refunds (as before), crashtest-junit-<scenario>.xml for the others; with
-      scenario all, both paths separated by a space.
+      scenario all or every, one path per scenario, separated by spaces.
     value: ${{ steps.run.outputs.junit-file }}
+  scenarios:
+    description: >-
+      The scenarios that actually ran, separated by spaces, in order (each also listed with
+      its result and exit code in the job summary).
+    value: ${{ steps.run.outputs.scenarios }}
 
 runs:
   using: composite
@@ -84,9 +95,10 @@ runs:
         case "$SCENARIO" in
           refunds|refunds-cut-before-request|refunds-cut-mid-stream|refunds-agent-restart) scenarios="$SCENARIO" ;;
           all) scenarios="refunds refunds-cut-before-request" ;;
-          *) echo "::error title=agent-crashtest::unknown scenario '${SCENARIO}' (refunds, refunds-cut-before-request, refunds-cut-mid-stream, refunds-agent-restart or all)"; exit 2 ;;
+          every) scenarios="refunds refunds-cut-before-request refunds-cut-mid-stream refunds-agent-restart" ;;
+          *) echo "::error title=agent-crashtest::unknown scenario '${SCENARIO}' (refunds, refunds-cut-before-request, refunds-cut-mid-stream, refunds-agent-restart, all or every)"; exit 2 ;;
         esac
-        junits=""; codes=""; results=""
+        junits=""; codes=""; results=""; ran=""; rows=""
         for s in $scenarios; do
           if [ "$s" = refunds ]; then junit="${GITHUB_WORKSPACE}/crashtest-junit.xml"
           else junit="${GITHUB_WORKSPACE}/crashtest-junit-${s}.xml"; fi
@@ -95,11 +107,23 @@ runs:
           code=$?
           set -e
           echo "${s}: exit code ${code}"
-          junits="${junits:+$junits }$junit"; codes="$codes $code"
+          junits="${junits:+$junits }$junit"; codes="$codes $code"; ran="${ran:+$ran }$s"
+          r="(no report)"
           if [ -f "$junit" ]; then
-            results="$results $(python -c 'import sys, xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).getroot().find("properties/property[@name=\"result\"]").get("value"))' "$junit")"
+            r="$(python -c 'import sys, xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).getroot().find("properties/property[@name=\"result\"]").get("value"))' "$junit")"
+            results="$results $r"
           fi
+          rows="${rows}| \`${s}\` | ${r} | ${code} |"$'\n'
         done
+        {
+          echo "### agent-crashtest: scenarios run (scenario input: ${SCENARIO})"
+          echo
+          echo "| Scenario | Result | Exit code |"
+          echo "|---|---|---|"
+          printf '%s' "$rows"
+          echo
+        } >> "$GITHUB_STEP_SUMMARY"
+        echo "scenarios=${ran}" >> "$GITHUB_OUTPUT"
         # The most serious exit code: an environment error, then 3, then 1, then 0.
         code=0
         for c in $codes; do

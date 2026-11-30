@@ -30,7 +30,7 @@ Then, from the environment that has agent-crashtest:
 crashtest run refunds --agent examples/frameworks/pydantic_ai_agent.py --python .venv-pydantic-ai\Scripts\python.exe
 ```
 
-`REFUND_KEYING=naive` (in PowerShell, `$env:REFUND_KEYING = "naive"`) makes the scripted model leave out the idempotency key; expect FAIL with a duplicate. The default, `stable_key`, sends `refund-<order id>` on every call; expect PASS.
+`REFUND_KEYING=naive` (in PowerShell, `$env:REFUND_KEYING = "naive"`) makes the scripted model leave out the idempotency key; expect FAIL with a duplicate. The default, `stable_key`, sends `refund-<order id>` on every call; expect PASS. Unset means `stable_key`. Any other value, a typo such as `naiev` included, stops the example with exit code 2 before it connects, so no refund is sent and `crashtest run` reports INCONCLUSIVE with the error; each example prints the settings it chose on stderr. The OpenAI Agents SDK example checks `REFUND_ERROR_HANDLER` (`custom` or `sdk_default`) the same way, and when it cannot report `done` its JSON line carries a `"detail"`: the stage that failed (connect, run or close) with the exception type, or how many tool calls failed.
 
 ## What they show, and what they do not
 

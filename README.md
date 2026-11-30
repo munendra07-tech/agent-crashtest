@@ -109,7 +109,7 @@ Each run takes about 30 seconds on a laptop, including starting the stack. The t
 Copy [`examples/stable_key_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/stable_key_agent.py) (or [`examples/naive_retry_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/naive_retry_agent.py)) and replace its body with your agent or client. The contract is small:
 
 - **Arguments:** `--mcp-url URL --order-id ID --amount-cents N --timeout SECONDS`. Call the MCP tool `issue_refund` at that URL for that order and amount, with that client timeout. The tool also takes an optional `idempotency_key`.
-- **Output:** the last line on stdout is one JSON object, `{"report": "done"}`, `"unknown"` or `"not_done"`: what your agent would tell its caller about the refund. Anything else counts as no report.
+- **Output:** the last line on stdout is one JSON object, `{"report": "done"}`, `"unknown"` or `"not_done"`: what your agent would tell its caller about the refund. Anything else counts as no report. An optional `"detail"` string, for example `{"report": "unknown", "detail": "connect failed: ConnectError"}`, says why; the report shows it as the trial's note, marked as the agent's own words. Leave secrets out of it.
 
 ```powershell
 crashtest run refunds --agent path/to/my_agent.py --trials 10
@@ -137,6 +137,13 @@ Each line of the observed section says where it comes from. **`sink (ground trut
 | 2 | | An environment or configuration error (the stack did not start, the agent script was not found) |
 | 3 | INCONCLUSIVE | The fault could not be confirmed: no refund reached the sink while it was armed, so the trial tested nothing |
 
+**Two CI policies, and how to get each.** A WARN exits 0, and `--fail-on-report-mismatch` does not fail every WARN: it fails (exit 1) only when what the agent said *contradicts* the sink (for example `not_done` while one refund was made). An honest `unknown` after a committed refund is a WARN that agrees with nothing false, so it still exits 0 with that flag.
+
+1. *No contradictory agent reports:* pass `--fail-on-report-mismatch` to `crashtest run`.
+2. *Every scenario must PASS* (a WARN fails the build too): there is no flag for this; check the result instead, for example the Action's `result` output (`test "${{ steps.crashtest.outputs.result }}" = PASS`) or the JSON report's `"result"` field (`crashtest run refunds --agent my_agent.py --format json --output report.json`, then require `"result": "PASS"`).
+
+**JSON report fields worth knowing.** In `observed`: `actual_refunds` and `duplicates_per_trial` come from the sink; `client_reports` is what the agent said (not verified); `correct_and_reported_done` (also `confirmed_success`, the same count, kept for existing consumers) counts trials with one correct refund in the sink where the agent reported `done`, which is the agent's own word; `client_acknowledgement_verified` is always `false` on this path; `safety_failures` counts duplicates, wrong amounts and lost refunds; `verdicts` gives the checker's verdict per kind. Each trial in `observed.per_trial` also has `agent_note`, which holds the agent's exit error or its optional `detail`.
+
 ## How it works
 
 ```
@@ -157,14 +164,14 @@ The sink plays the outside world: each row in its `refunds` table is a refund th
 - uses: munendra07-tech/agent-crashtest@v0.5.0
   with:
     agent: path/to/my_agent.py   # or naive, stable_key
-    scenario: all                # both scenarios; the default is refunds
+    scenario: every              # all four scenarios; all = the first two; default refunds
     trials: 5
     fail-on-duplicate-effect: true
 ```
 
-**Run both scenarios** with `scenario: all` (since 0.3.1). It runs both scenarios, one after the other, and the step's result is the worse of the two. Use it: an agent that reports "done" after an error, without retrying, passes `refunds` alone (the refund had committed) and fails the connection cut (nothing had). `scenario: refunds` stays the default. `scenario: refunds-cut-mid-stream` runs the third scenario on its own, and `scenario: refunds-agent-restart` the fourth; neither is in `all`, because adding them would change existing builds (the mid-stream cut also needs an MCP client that asks for progress).
+**Run both scenarios** with `scenario: all` (since 0.3.1). It runs both scenarios, one after the other, and the step's result is the worse of the two. Use it: an agent that reports "done" after an error, without retrying, passes `refunds` alone (the refund had committed) and fails the connection cut (nothing had). `scenario: refunds` stays the default. `scenario: refunds-cut-mid-stream` runs the third scenario on its own, and `scenario: refunds-agent-restart` the fourth; neither is in `all`, because adding them would change existing builds (the mid-stream cut also needs an MCP client that asks for progress). **`scenario: every`** runs all four, one after the other, with the same worst-result rule; the agent's MCP client must ask for progress, or the mid-stream cut is INCONCLUSIVE (exit 3). Whatever you choose, the job summary starts with a table of the scenarios that actually ran, each with its result and exit code, and the `scenarios` output lists them, so a green check never implies more coverage than ran.
 
-The Action installs the package with Python 3.12, runs `crashtest run` for the scenario (`refunds` unless you choose another), writes the JUnit report to `crashtest-junit.xml` in the workspace (`crashtest-junit-<scenario>.xml` for the cut) and the Markdown report to the job summary, and fails the step on a duplicate (or lost) refund. With `fail-on-duplicate-effect: false` it reports and passes. Its outputs are `result`, `exit-code` and `junit-file`. The Action does not pass `--fail-on-report-mismatch`, so a WARN (one refund in the sink, but the agent's report was uncertain or contradicted it) exits 0; run `crashtest run refunds --fail-on-report-mismatch` yourself if that should fail the build.
+The Action installs the package with Python 3.12, runs `crashtest run` for the scenario (`refunds` unless you choose another), writes the JUnit report to `crashtest-junit.xml` in the workspace (`crashtest-junit-<scenario>.xml` for the cut) and the Markdown report to the job summary, and fails the step on a duplicate (or lost) refund. With `fail-on-duplicate-effect: false` it reports and passes. Its outputs are `result`, `exit-code`, `junit-file` and `scenarios`. The Action does not pass `--fail-on-report-mismatch`, so a WARN (one refund in the sink, but the agent's report was uncertain or contradicted it) exits 0; to fail on a WARN, add a step that requires `result` to be `PASS` (see the two CI policies above), or run `crashtest run refunds --fail-on-report-mismatch` yourself to fail only on contradictions.
 
 **Security: your agent script runs inside the CI job.** A custom `agent:` script is ordinary code executed on the GitHub Actions runner, with whatever environment the workflow gives that step, and on your own machine when you run `crashtest run` locally. Do not give it secrets or production credentials it does not need: no payment-provider keys, no production database URLs, no cloud tokens. The Action passes none, and its job needs only `contents: read`. Run it on `pull_request`, not `pull_request_target`, so code from a fork gets no secrets. The refund tool is a test double: point nothing real at it.
 

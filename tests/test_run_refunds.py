@@ -421,3 +421,13 @@ def test_a_sink_read_fails_after_two_dropped_connections():
     sink = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://sink")
     with sink, pytest.raises(httpx.ReadError):
         rr._sink_truth(sink, "o")
+
+
+def test_an_agents_detail_is_read_from_its_last_json_line():
+    """The optional "detail" (a tester's report, December 2026): why the agent said it."""
+    out = 'log\n{"report": "unknown", "detail": "connect failed:\\n  ConnectError"}\n'
+    assert rr._agent_detail(out) == "connect failed: ConnectError"
+    assert rr._agent_detail('{"report": "done"}') == ""
+    assert rr._agent_detail('{"report": "unknown", "detail": 3}') == ""
+    assert rr._agent_detail('{"report": "unknown", "detail": "x"}\nnot json') == "x"
+    assert len(rr._agent_detail('{"detail": "' + "a" * 900 + '"}')) == 300

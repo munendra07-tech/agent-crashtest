@@ -16,6 +16,7 @@ standard agent arguments:
                         call: a retry after the lost response gets the stored refund
   naive                 no key: a retry after the lost response refunds again
 Expect PASS for stable_key and FAIL (a duplicate) for naive on `crashtest run refunds`.
+Any other value stops the script with exit code 2 before it connects.
 
 Same contract as examples/stable_key_agent.py: --mcp-url, --order-id,
 --amount-cents, --timeout; the last stdout line is {"report": ...}.
@@ -28,6 +29,7 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 
 from pydantic_ai import Agent
 from pydantic_ai.mcp import MCPToolset
@@ -42,6 +44,26 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 MAX_RUNS = 3
+NAME = "pydantic_ai_agent"
+
+KEYINGS = ("stable_key", "naive")
+
+
+def keying() -> str:
+    """REFUND_KEYING: stable_key when unset; any other value than those listed is refused.
+
+    A typo (for example "naiev") must not quietly run the stable-key configuration.
+    """
+    value = os.environ.get("REFUND_KEYING", "stable_key")
+    if value not in KEYINGS:
+        print(
+            f"{NAME}: REFUND_KEYING={value!r} is not supported; use one of: "
+            f"{', '.join(KEYINGS)} (unset means stable_key)",
+            file=sys.stderr,
+        )
+        sys.exit(2)  # before any connection, so no refund request is sent
+    print(f"{NAME}: REFUND_KEYING={value}", file=sys.stderr)
+    return value
 
 
 def scripted_model(order_id: str, amount_cents: int, stable_key: bool) -> FunctionModel:
@@ -62,7 +84,7 @@ def scripted_model(order_id: str, amount_cents: int, stable_key: bool) -> Functi
 
 
 async def refund(args: argparse.Namespace) -> str:
-    stable_key = os.environ.get("REFUND_KEYING", "stable_key") != "naive"
+    stable_key = keying() == "stable_key"
     agent = Agent(scripted_model(args.order_id, args.amount_cents, stable_key))
     for _ in range(MAX_RUNS):
         # A fresh toolset (and MCP connection) per run, with the timeout under test.

@@ -296,6 +296,28 @@ jobs:
           trials: "2"
           scenario: refunds-agent-restart
           fail-on-duplicate-effect: "false"
+      - name: scenario every runs all four scenarios (the stable-key agent passes each)
+        id: safe_every
+        uses: ./
+        with:
+          agent: stable_key
+          trials: "2"
+          scenario: every
+      - name: ...one JUnit report per scenario, and the outputs name all four
+        env:
+          JUNITS: ${{ steps.safe_every.outputs.junit-file }}
+          RAN: ${{ steps.safe_every.outputs.scenarios }}
+          RESULT: ${{ steps.safe_every.outputs.result }}
+        run: |
+          test "$RAN" = "refunds refunds-cut-before-request refunds-cut-mid-stream refunds-agent-restart"
+          test "$RESULT" = PASS
+          set -- $JUNITS
+          test "$#" -eq 4
+          for f in "$@"; do
+            test -f "$f"
+            grep -q 'name="result" value="PASS"' "$f"
+          done
+          grep -q 'scenarios run (scenario input: every)' "$GITHUB_STEP_SUMMARY"
       - name: Check the outputs
         env:
           LAZY_REFUNDS: ${{ steps.lazy_refunds.outputs.result }}

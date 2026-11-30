@@ -9,12 +9,16 @@ one, its test is skipped:
 CI's `framework-examples` job sets all three, and CRASHTEST_REQUIRE_EXAMPLES so that a
 missing one fails instead of skipping. Each example uses a scripted model, so
 no API key is involved; REFUND_KEYING=naive must FAIL (a duplicate) and the
-default, stable_key, must PASS.
+default, stable_key (or the variable unset), must PASS. A misspelt setting must stop
+the example with exit code 2 before it sends any refund request (a tester's
+report, December 2026: a typo used to run the stable-key configuration silently).
 """
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -36,18 +40,27 @@ FRAMEWORKS = {
 EXTRA_ENV = {"openai_agents_sdk_default": {"REFUND_ERROR_HANDLER": "sdk_default"}}
 
 
-@pytest.mark.parametrize("framework", sorted(FRAMEWORKS))
-@pytest.mark.parametrize(("keying", "result", "verdict"), [
-    ("naive", "FAIL", "duplicate"), ("stable_key", "PASS", "correct"),
-])  # fmt: skip
-def test_framework_example(stack, monkeypatch, framework, keying, result, verdict):
-    script, env = FRAMEWORKS[framework]
+def _python(framework: str) -> str:
+    env = FRAMEWORKS[framework][1]
     python = os.environ.get(env)
     if not python and os.environ.get("CRASHTEST_REQUIRE_EXAMPLES"):
         pytest.fail(f"{env} is not set")
     if not python:
         pytest.skip(f"set {env} to a Python with the {framework} example's requirements")
-    monkeypatch.setenv("REFUND_KEYING", keying)
+    return python
+
+
+@pytest.mark.parametrize("framework", sorted(FRAMEWORKS))
+@pytest.mark.parametrize(("keying", "result", "verdict"), [
+    ("naive", "FAIL", "duplicate"), ("stable_key", "PASS", "correct"), (None, "PASS", "correct"),
+])  # fmt: skip
+def test_framework_example(stack, monkeypatch, framework, keying, result, verdict):
+    script = FRAMEWORKS[framework][0]
+    python = _python(framework)
+    if keying is None:
+        monkeypatch.delenv("REFUND_KEYING", raising=False)  # unset: the default
+    else:
+        monkeypatch.setenv("REFUND_KEYING", keying)
     for name, value in EXTRA_ENV.get(framework, {}).items():
         monkeypatch.setenv(name, value)
     run = rr.run_refunds(
@@ -62,3 +75,50 @@ def test_framework_example(stack, monkeypatch, framework, keying, result, verdic
     assert run.result == result, (run.summary, [t.agent_note for t in run.trials])
     assert [t.verdict for t in run.trials] == [verdict, verdict]
     assert all(t.fault_fired for t in run.trials)
+
+
+INVALID = [
+    ("pydantic_ai", "REFUND_KEYING", "naiev"),
+    ("langgraph", "REFUND_KEYING", "naiev"),
+    ("openai_agents", "REFUND_KEYING", "naiev"),
+    ("openai_agents", "REFUND_KEYING", ""),
+    ("openai_agents", "REFUND_ERROR_HANDLER", "sdk-default"),
+]
+
+
+@pytest.mark.parametrize(("framework", "name", "value"), INVALID)
+def test_a_misspelt_setting_stops_before_any_refund_request(
+    stack, monkeypatch, framework, name, value
+):
+    python = _python(framework)
+    monkeypatch.delenv("REFUND_KEYING", raising=False)
+    monkeypatch.delenv("REFUND_ERROR_HANDLER", raising=False)
+    monkeypatch.setenv(name, value)
+    run = rr.run_refunds(
+        agent=f"{framework}-{name}-{value}",
+        agent_cmd=[python, str(EXAMPLES / FRAMEWORKS[framework][0])],
+        mcp_url=stack.mcp_url,
+        sink_url=stack.sink_url,
+        trials=1,
+        control_token=stack.control_token,
+        progress=False,
+    )
+    t = run.trials[0]
+    assert (t.agent_exit_code, t.requests, t.refunds) == (2, 0, 0), t.agent_note
+    assert f"{name}={value!r} is not supported" in t.agent_note
+    assert run.result == "INCONCLUSIVE"
+
+
+def test_the_openai_example_names_the_stage_that_failed(monkeypatch):
+    """Nothing listens on port 1: the MCP connection fails before any refund."""
+    python = _python("openai_agents")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REFUND_")}
+    proc = subprocess.run(
+        [python, str(EXAMPLES / "openai_agents_agent.py"), "--mcp-url",
+         "http://127.0.0.1:1/mcp", "--order-id", "o-1"],
+        capture_output=True, text=True, timeout=120, env=env,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["report"] == "unknown" and out["detail"].startswith("connect failed: ")
+    assert "REFUND_KEYING=stable_key, REFUND_ERROR_HANDLER=custom" in proc.stderr
