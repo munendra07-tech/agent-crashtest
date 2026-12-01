@@ -18,7 +18,7 @@ Next:
 - [ ] More example agents for other clients and frameworks (#9)
 - [ ] A partial-refund scenario: two legitimate refunds on one order, each with its own ID, so a test shows that a key per order is not enough there (from a tester report, December 2026)
 - [ ] Independent workers: two workers on the same refund job must derive the same key (Sai's proposal; design in [docs/proposals/independent-workers.md](docs/proposals/independent-workers.md))
-- [ ] A database option for `run` and `selftest` that uses an existing PostgreSQL over TCP, for environments that forbid Unix sockets (a tester ran the stack that way by hand)
+- [x] A database option for `serve`, `run` and `selftest` that uses an existing PostgreSQL over TCP (`--database-url`), for environments that forbid Unix sockets or run as root (on `main`, in the next release)
 
 Later: a second kind of side effect besides refunds, so the same checks cover more than payments.
 

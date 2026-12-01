@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`--database-url`: use your own PostgreSQL instead of the bundled one** (`serve`, `run` and `selftest`, or `CRASHTEST_DATABASE_URL`). This is for sandboxes, containers and root shells where pgserver cannot start, as two testers hit in December 2026. With it the `local` extra isn't needed, and CI's new `external-database` job runs all four scenarios' selftests against a PostgreSQL service over TCP, installed without pgserver. Safety:
+  - crashtest refuses a database that holds any table besides the sink's own (`refunds`, `request_log`, `faults`), or a `refunds` table that is not the sink's, so a test refund can never land among real data;
+  - the password is hidden in everything it prints;
+  - the agent under test never receives `CRASHTEST_DATABASE_URL`, because an agent that could reach the database could write refunds past the sink.
+
+  The startup error for a forbidden Unix socket, or for root, now points to this option.
+- **CI runs on pushes to `main` only**; other branches are tested through their pull requests. This ends the duplicate runs on every Dependabot update.
+
 ## 0.6.0 (1 December 2026): honest PASS reports, strict example settings, an OpenAI Agents SDK example
 
 Shaped by three independent reviews: two by Sai (#22) and a third review of `main`. No verdict, checker or contract change: every trial is still judged from the sink's rows, and existing JSON keys are unchanged (some are added). Upgrade with `pip install -U "agent-crashtest[local]"`. Two things read differently: the PASS headline now says the agent's `done` is not verified, and the OpenAI Agents SDK example's settings must be spelt exactly (a typo stops it with exit code 2).

@@ -93,7 +93,7 @@ def test_a_socket_refused_before_any_path_does_not_promise_a_data_dir_fix(tmp_pa
     msg = str(info.value)
     assert "PermissionError: Operation not permitted." in msg  # no invented path
     assert "whatever the data directory" in msg and "where Unix sockets are allowed" in msg
-    assert "no TCP-only database option yet" in msg
+    assert "--database-url postgresql://" in msg  # the way around it, since 0.6.x
     assert "try --data-dir on a local disk you own" not in msg
 
 
@@ -106,7 +106,7 @@ def test_as_root_a_chown_or_setuid_failure_says_to_run_as_a_normal_user(tmp_path
     msg = str(info.value)
     assert "OSError: Invalid argument" in msg
     assert "running as root" in msg and "chown" in msg and "setuid" in msg
-    assert "Run crashtest as a normal, non-root user" in msg
+    assert "Run crashtest as a normal, non-root user" in msg and "--database-url" in msg
     assert "try --data-dir" not in msg
 
 

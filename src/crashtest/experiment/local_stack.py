@@ -135,6 +135,13 @@ def _wait_for_http(url: str, timeout_s: float = 30.0) -> None:
 PG_RECOVERY_WAIT_S = 180.0
 
 
+_DATABASE_URL_HINT = (
+    "skip the bundled PostgreSQL: give crashtest one you run yourself, over TCP, with "
+    "--database-url postgresql://USER:PASSWORD@HOST:PORT/DBNAME (an empty database used "
+    "only by crashtest)"
+)
+
+
 def _running_as_root() -> bool:
     """True on Linux or macOS when the effective user is root (never on Windows)."""
     geteuid = getattr(os, "geteuid", None)
@@ -169,7 +176,7 @@ def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
             "changes the data directory's owner to it (chown) and starts PostgreSQL as that "
             "user (setuid), because PostgreSQL refuses to run as root; a container or "
             "sandbox that does not allow that fails here, often with 'Invalid argument'. "
-            "Run crashtest as a normal, non-root user"
+            "Run crashtest as a normal, non-root user, or " + _DATABASE_URL_HINT
         )
     elif isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (1, 13):
         # pgserver on Linux and macOS turns TCP off (-h "") and serves only a Unix socket
@@ -179,8 +186,8 @@ def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
             "TCP), so an environment that forbids Unix sockets or starting processes (some "
             "sandboxes and containers) causes this whatever the data directory; if a fresh, "
             "writable --data-dir gives the same error, run crashtest where Unix sockets are "
-            "allowed (a normal user shell, a VM, or a container that permits them). "
-            "crashtest run and selftest have no TCP-only database option yet"
+            "allowed (a normal user shell, a VM, or a container that permits them), or "
+            + _DATABASE_URL_HINT
         )
     else:
         hints.append("try --data-dir on a local disk you own")
@@ -228,6 +235,82 @@ def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None =
     )
 
 
+# The sink's own tables (crashtest/sink/schema.sql). An external database must hold
+# nothing else, so a test refund can never land in a real `refunds` table.
+SINK_TABLES = frozenset({"refunds", "request_log", "faults"})
+SINK_REFUNDS_COLUMNS = frozenset({"order_id", "amount_cents", "idempotency_key", "request_hash"})
+
+
+def redact_url(url: str) -> str:
+    """The URL with any password replaced by ***, for messages and logs."""
+    import re
+    from urllib.parse import urlsplit, urlunsplit
+
+    if "://" in url:
+        parts = urlsplit(url)
+        if parts.password is not None:
+            host = parts.hostname or ""
+            if parts.port:
+                host = f"{host}:{parts.port}"
+            user = parts.username or ""
+            return urlunsplit(parts._replace(netloc=f"{user}:***@{host}"))
+        return url
+    return re.sub(r"(password\s*=\s*)(\S+)", r"\1***", url)  # key=value form
+
+
+def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> None:
+    """Refuse a database that is not dedicated to crashtest (RuntimeError, with why).
+
+    The sink creates `refunds`, `request_log` and `faults` and writes test refunds
+    into them; in a database that holds anything else they could mix with real data.
+    So the database may hold only those tables, and an existing `refunds` must be
+    the sink's own.
+    """
+    import psycopg
+
+    where = f"the PostgreSQL database at {redact_url(database_url)}"
+    try:
+        with psycopg.connect(database_url, connect_timeout=connect_timeout_s) as conn:
+            schema = conn.execute("SELECT current_schema()").fetchone()[0]
+            tables = conn.execute(
+                "SELECT table_schema, table_name FROM information_schema.tables "
+                "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') "
+                "AND table_schema NOT LIKE 'pg\\_%'"
+            ).fetchall()
+            columns = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = %s AND table_name = 'refunds'",
+                    (schema,),
+                ).fetchall()
+            }
+    except psycopg.Error as exc:
+        first = (str(exc).strip().splitlines() or [""])[0]
+        raise RuntimeError(
+            f"cannot use {where}: {type(exc).__name__}: {first}. Check the host, port, "
+            "user, password and database name, and that the server accepts TCP connections"
+        ) from exc
+    if schema is None:
+        raise RuntimeError(f"{where} has no current schema (check its search_path)")
+    others = sorted(f"{s}.{t}" for s, t in tables if not (s == schema and t in SINK_TABLES))
+    if others:
+        shown = ", ".join(others[:5]) + (f" and {len(others) - 5} more" if len(others) > 5 else "")
+        raise RuntimeError(
+            f"{where} is not dedicated to crashtest: it holds other tables ({shown}). "
+            "The sink creates refunds, request_log and faults there and writes test "
+            "refunds into them, so give it an empty database of its own, for example "
+            "CREATE DATABASE crashtest; never a database with real data"
+        )
+    if any(t == "refunds" for s, t in tables if s == schema) and not (
+        columns >= SINK_REFUNDS_COLUMNS
+    ):
+        raise RuntimeError(
+            f"{where} has a refunds table that is not the sink's (it lacks "
+            f"{', '.join(sorted(SINK_REFUNDS_COLUMNS - columns))}); use an empty database"
+        )
+
+
 def _wait_for_port(port: int, timeout_s: float = 30.0) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -246,25 +329,34 @@ def local_stack(
     *,
     sink_port: int | None = None,
     mcp_port: int | None = None,
+    database_url: str | None = None,
 ) -> Iterator[Stack]:
     """Start PostgreSQL, the sink, and one MCP server per requested transport.
 
     `sink_port` and `mcp_port` fix the sink's port and the default transport's MCP
     server port (the URL an HTTP client is configured with); every other server gets a
     free port. Fixed ports are checked before anything starts.
-    """
-    import pgserver  # imported here so the Docker path does not need it
 
+    `database_url` uses an existing PostgreSQL (over TCP, for example) instead of
+    starting the bundled one; it must be a database dedicated to crashtest
+    (`check_dedicated_database`), and pgserver is then not needed.
+    """
     names = list(dict.fromkeys([DEFAULT_TRANSPORT, *transports]))
     unknown = [n for n in names if n not in SERVED_TRANSPORTS]
     if unknown:
         raise ValueError(f"unknown transports: {unknown}")
     check_fixed_ports(sink_port, mcp_port)
 
-    pgdata_path = Path(pgdata or os.environ.get("CRASHTEST_PGDATA", ".pgdata")).resolve()
-    pgdata_path.mkdir(parents=True, exist_ok=True)
-    pg = _start_postgres(pgserver, pgdata_path)
-    database_url = pg.get_uri()
+    pg = None
+    if database_url:
+        check_dedicated_database(database_url)
+    else:
+        import pgserver  # imported here so the Docker and external-database paths need not
+
+        pgdata_path = Path(pgdata or os.environ.get("CRASHTEST_PGDATA", ".pgdata")).resolve()
+        pgdata_path.mkdir(parents=True, exist_ok=True)
+        pg = _start_postgres(pgserver, pgdata_path)
+        database_url = pg.get_uri()
 
     sink_port = sink_port or _free_port()
     sink_url = f"http://127.0.0.1:{sink_port}"
@@ -329,4 +421,5 @@ def local_stack(
                 p.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 p.kill()
-        pg.cleanup()
+        if pg is not None:
+            pg.cleanup()

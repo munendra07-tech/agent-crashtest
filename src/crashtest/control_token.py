@@ -57,9 +57,14 @@ def control_headers(sink_url: str | None = None) -> dict[str, str]:
 
 
 def agent_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """A copy of the environment without the token, for a process under test."""
+    """A copy of the environment without the token, for a process under test.
+
+    Also without CRASHTEST_DATABASE_URL: an agent that could reach the sink's database
+    could write refunds past the sink, and its password stays out of the agent too.
+    """
     source = os.environ if env is None else env
-    return {k: v for k, v in source.items() if k not in (ENV, SINK_ENV)}
+    hidden = (ENV, SINK_ENV, "CRASHTEST_DATABASE_URL")
+    return {k: v for k, v in source.items() if k not in hidden}
 
 
 def matches(presented: str | None, expected: str | None) -> bool:

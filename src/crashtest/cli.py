@@ -166,13 +166,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except RuntimeError as exc:
         print(f"crashtest: {exc}", file=sys.stderr)
         return 2
-    print(f"Starting PostgreSQL ({data_dir}), the sink and the MCP server...", flush=True)
+    print(
+        f"{_postgres_line(data_dir, args.database_url)}, the sink and the MCP server...", flush=True
+    )
     # The mid-stream cut's server too, so the test controller can run that scenario.
     with local_stack(
         data_dir,
         transports=(scenarios.MID_STREAM_TRANSPORT,),
         sink_port=args.sink_port,
         mcp_port=args.mcp_port,
+        database_url=args.database_url,
     ) as stack:
         _write_state(stack)
         print(
@@ -383,15 +386,30 @@ def cmd_controller(args: argparse.Namespace) -> int:
     return 0
 
 
-def _start_stack(data_dir: str, cleanup: ExitStack, transports: tuple[str, ...] = ()) -> Stack:
+def _postgres_line(data_dir: Path, database_url: str | None) -> str:
+    """How the stack gets its PostgreSQL, for the start-up line (a password is hidden)."""
+    if database_url:
+        from crashtest.experiment.local_stack import redact_url
+
+        return f"Using PostgreSQL at {redact_url(database_url)}"
+    return f"Starting PostgreSQL ({data_dir})"
+
+
+def _start_stack(
+    data_dir: str,
+    cleanup: ExitStack,
+    transports: tuple[str, ...] = (),
+    database_url: str | None = None,
+) -> Stack:
     """Start the local stack for `run` and `selftest`; a failure is a SetupError (exit 2).
 
     `transports`: MCP servers beyond the default one that a scenario needs.
+    `database_url`: an existing, dedicated PostgreSQL instead of the bundled one.
     """
     from crashtest import refund_run as rr
 
     print(
-        f"Starting PostgreSQL ({Path(data_dir).resolve()}), the sink and the MCP server...",
+        f"{_postgres_line(Path(data_dir).resolve(), database_url)}, the sink and the MCP server...",
         file=sys.stderr,
         flush=True,
     )
@@ -399,7 +417,11 @@ def _start_stack(data_dir: str, cleanup: ExitStack, transports: tuple[str, ...] 
         from crashtest.experiment.local_stack import local_stack
 
         return cleanup.enter_context(
-            local_stack(Path(data_dir).resolve(), transports=transports or ("stateless_json",))
+            local_stack(
+                Path(data_dir).resolve(),
+                transports=transports or ("stateless_json",),
+                database_url=database_url,
+            )
         )
     except ImportError as exc:
         raise rr.SetupError(
@@ -434,7 +456,7 @@ def cmd_selftest(args: argparse.Namespace) -> int:
             raise rr.SetupError("--trials must be at least 1")
         runs: dict[str, rr.RunReport] = {}
         with ExitStack() as cleanup:
-            stack = _start_stack(args.data_dir, cleanup, (spec.transport,))
+            stack = _start_stack(args.data_dir, cleanup, (spec.transport,), args.database_url)
             for agent in ("naive", "stable_key"):
                 print(f"Control: the {agent} example agent", file=sys.stderr, flush=True)
                 runs[agent] = rr.run_refunds(
@@ -479,7 +501,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         agent_path = rr.resolve_agent(args.agent)
         agent_cmd = [args.python or sys.executable, str(agent_path)]
         with ExitStack() as cleanup:
-            stack = _start_stack(args.data_dir, cleanup, (spec.transport,))
+            stack = _start_stack(args.data_dir, cleanup, (spec.transport,), args.database_url)
             run = rr.run_refunds(
                 agent=args.agent,
                 agent_cmd=agent_cmd,
@@ -537,6 +559,16 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="start the sink and the MCP server on this machine")
     serve.add_argument(
         "--data-dir", default=".crashtest-pgdata", help="where PostgreSQL keeps its data"
+    )
+    serve.add_argument(
+        "--database-url",
+        default=os.environ.get("CRASHTEST_DATABASE_URL"),
+        help=(
+            "an existing PostgreSQL database to use instead of the bundled one, for example "
+            "postgresql://user:password@127.0.0.1:5432/crashtest (default: "
+            "$CRASHTEST_DATABASE_URL). It must hold nothing but crashtest's own tables; "
+            "with it, the local extra is not needed"
+        ),
     )
     serve.add_argument(
         "--mcp-port",
@@ -673,6 +705,16 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--data-dir", default=".crashtest-pgdata", help="where PostgreSQL keeps its data"
     )
+    run.add_argument(
+        "--database-url",
+        default=os.environ.get("CRASHTEST_DATABASE_URL"),
+        help=(
+            "an existing PostgreSQL database to use instead of the bundled one, for example "
+            "postgresql://user:password@127.0.0.1:5432/crashtest (default: "
+            "$CRASHTEST_DATABASE_URL). It must hold nothing but crashtest's own tables; "
+            "with it, the local extra is not needed"
+        ),
+    )
     run.set_defaults(func=cmd_run)
 
     selftest = sub.add_parser(
@@ -697,6 +739,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     selftest.add_argument(
         "--data-dir", default=".crashtest-pgdata", help="where PostgreSQL keeps its data"
+    )
+    selftest.add_argument(
+        "--database-url",
+        default=os.environ.get("CRASHTEST_DATABASE_URL"),
+        help=(
+            "an existing PostgreSQL database to use instead of the bundled one, for example "
+            "postgresql://user:password@127.0.0.1:5432/crashtest (default: "
+            "$CRASHTEST_DATABASE_URL). It must hold nothing but crashtest's own tables; "
+            "with it, the local extra is not needed"
+        ),
     )
     selftest.set_defaults(func=cmd_selftest)
     return parser

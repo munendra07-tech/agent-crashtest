@@ -41,6 +41,14 @@ Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.c
 
 **Install it in its own environment**, not in your agent's project: agent-crashtest needs `mcp` 2.x, and pip will upgrade (or downgrade) packages that your project pins, which can break it. A fresh virtual environment (`python -m venv .venv-crashtest`), or `pipx install "agent-crashtest[local]"`, keeps them apart. Your agent still runs with its own Python and packages: pass `--python path/to/your/project/venv/bin/python` to `crashtest run`. If pip already changed your project's environment, reinstall your project's own requirements there (for example `pip install -r requirements.txt`).
 
+**Can't start the bundled PostgreSQL?** That happens in some sandboxes and containers, or when running as root. Use a PostgreSQL you run yourself, over TCP, instead: `pip install agent-crashtest` (the `local` extra isn't needed then), create an empty database for crashtest alone, and pass its URL to `serve`, `run` or `selftest`:
+
+```powershell
+crashtest selftest --database-url postgresql://USER:PASSWORD@127.0.0.1:5432/crashtest
+```
+
+The variable `CRASHTEST_DATABASE_URL` works too. crashtest refuses a database that holds any table besides its own (`refunds`, `request_log`, `faults`), so a test refund can never land among real data. It hides the password in everything it prints, and never passes the URL to your agent.
+
 Before testing your agent, run `crashtest selftest`. It checks that the harness itself works on your machine, using the two example agents as controls (the unsafe one must FAIL with a duplicate in every trial, the safe one must PASS), and takes about 40 seconds:
 
 ```powershell
