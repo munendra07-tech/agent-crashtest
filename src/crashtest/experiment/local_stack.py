@@ -271,7 +271,8 @@ def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> 
     where = f"the PostgreSQL database at {redact_url(database_url)}"
     try:
         with psycopg.connect(database_url, connect_timeout=connect_timeout_s) as conn:
-            schema = conn.execute("SELECT current_schema()").fetchone()[0]
+            row = conn.execute("SELECT current_schema()").fetchone()
+            schema = row[0] if row else None
             tables = conn.execute(
                 "SELECT table_schema, table_name FROM information_schema.tables "
                 "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') "
