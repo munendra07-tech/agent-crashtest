@@ -13,7 +13,9 @@ a key and sends nothing anywhere.
 
 The scripted model *chooses* to retry. The example shows what that choice leads to
 (two refunds without a key, one with a stable key), not how often a live model makes
-it.
+it. A green CI check for this example means: a model that retries this opaque error
+without a stable key doubles the refund, and one that sends a stable key does not.
+It does not mean the SDK, or any real model, is safe.
 
 The MCP client's `client_session_timeout_seconds` is the timeout under test. When a
 call times out, the SDK does not raise out of the run: the server's
@@ -22,8 +24,10 @@ it. With `failure_error_function=None` the error raises out of the run instead
 (checked in the openai-agents 0.26.0 source, 30 November 2026).
 
 The environment variable REFUND_ERROR_HANDLER chooses that function:
-  custom (default)  `tool_error` below: the output starts with ERROR_PREFIX and names
-                    the exception
+  custom (default)  `tool_error` below: the output starts with ERROR_PREFIX and gives
+                    the exception's type only, never its message, which can carry
+                    URLs, headers or other details a model should not see (the
+                    SDK's default leaves it out for the same reason)
   sdk_default       the SDK's own default, which gives the model only the fixed text
                     "An error occurred while running the tool." (SDK_DEFAULT_ERROR)
 The scripted model treats either as a failed call; the results are the same.
@@ -83,8 +87,12 @@ def _failed(output: str) -> bool:
 
 
 def tool_error(context: Any, error: Exception) -> str:
-    """What the model sees when an MCP call fails (here: the client's timeout)."""
-    return f"{ERROR_PREFIX}{type(error).__name__}: {error}"
+    """What the model sees when an MCP call fails (here: the client's timeout).
+
+    The exception's type only: its message can carry URLs, headers or other details
+    that should not reach a model (a reviewer's point, December 2026).
+    """
+    return f"{ERROR_PREFIX}{type(error).__name__}"
 
 
 def _message(text: str) -> ResponseOutputMessage:

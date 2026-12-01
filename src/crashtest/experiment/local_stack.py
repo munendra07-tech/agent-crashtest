@@ -135,6 +135,12 @@ def _wait_for_http(url: str, timeout_s: float = 30.0) -> None:
 PG_RECOVERY_WAIT_S = 180.0
 
 
+def _running_as_root() -> bool:
+    """True on Linux or macOS when the effective user is root (never on Windows)."""
+    geteuid = getattr(os, "geteuid", None)
+    return geteuid is not None and geteuid() == 0
+
+
 def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
     """Name the component, the failed operation and what to try (tester report, Dec 2026).
 
@@ -153,7 +159,19 @@ def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
         target = getattr(exc, "filename", None)
         what = f"{type(exc).__name__}: {reason}" + (f" (on {target})" if target else "")
     hints = []
-    if isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (1, 13):
+    if _running_as_root():
+        # PostgreSQL refuses to run as root, so pgserver then creates a "pgserver" user
+        # (useradd), chowns the data directory to it and starts PostgreSQL as that user
+        # (setuid). A container or sandbox that maps no such user makes chown or setuid
+        # fail, often with "Invalid argument" (a tester's report, December 2026).
+        hints.append(
+            "crashtest is running as root: pgserver then creates a 'pgserver' system user, "
+            "changes the data directory's owner to it (chown) and starts PostgreSQL as that "
+            "user (setuid), because PostgreSQL refuses to run as root; a container or "
+            "sandbox that does not allow that fails here, often with 'Invalid argument'. "
+            "Run crashtest as a normal, non-root user"
+        )
+    elif isinstance(exc, PermissionError) or getattr(exc, "errno", None) in (1, 13):
         # pgserver on Linux and macOS turns TCP off (-h "") and serves only a Unix socket
         # in a directory it picks itself, so the data directory is not the whole story.
         hints.append(

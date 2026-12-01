@@ -122,3 +122,41 @@ def test_the_openai_example_names_the_stage_that_failed(monkeypatch):
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["report"] == "unknown" and out["detail"].startswith("connect failed: ")
     assert "REFUND_KEYING=stable_key, REFUND_ERROR_HANDLER=custom" in proc.stderr
+
+
+# --- without the stack: these need no PostgreSQL, so a stack that cannot start
+# (a reviewer's point, December 2026) cannot hide them.
+
+
+def _run_example(framework: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    base = {k: v for k, v in os.environ.items() if not k.startswith("REFUND_")}
+    return subprocess.run(
+        [_python(framework), str(EXAMPLES / FRAMEWORKS[framework][0]),
+         "--mcp-url", "http://127.0.0.1:1/mcp", "--order-id", "o-typo"],
+        capture_output=True, text=True, timeout=120, env={**base, **env},
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(("framework", "name", "value"), INVALID)
+def test_a_misspelt_setting_exits_2_before_connecting(framework, name, value):
+    """Port 1 has no server: an exit 2 with the error proves no connection was tried."""
+    proc = _run_example(framework, {name: value})
+    assert proc.returncode == 2, proc.stderr
+    assert f"{name}={value!r} is not supported" in proc.stderr
+    assert proc.stdout.strip() == ""  # no {"report": ...}: nothing ran
+
+
+def test_the_custom_error_handler_gives_the_model_no_exception_message():
+    """Only the exception's type reaches the model, as with the SDK's default."""
+    code = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('ex', sys.argv[1])\n"
+        "ex = importlib.util.module_from_spec(spec); spec.loader.exec_module(ex)\n"
+        "print(ex.tool_error(None, RuntimeError('http://secret.example/?token=abc')))\n"
+    )
+    proc = subprocess.run(
+        [_python("openai_agents"), "-c", code, str(EXAMPLES / "openai_agents_agent.py")],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "TOOL CALL FAILED: RuntimeError"

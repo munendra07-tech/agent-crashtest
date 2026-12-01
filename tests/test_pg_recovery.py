@@ -71,8 +71,9 @@ class _Fails:
         raise self.exc
 
 
-def test_a_refused_socket_names_postgres_the_operation_and_a_fix(tmp_path):
+def test_a_refused_socket_names_postgres_the_operation_and_a_fix(tmp_path, monkeypatch):
     """Tester report, Dec 2026: a bare "Operation not permitted" named no component."""
+    monkeypatch.setattr(local_stack, "_running_as_root", lambda: False)
     exc = PermissionError(1, "Operation not permitted", str(tmp_path / ".s.PGSQL.5432"))
     with pytest.raises(RuntimeError) as info:
         local_stack._start_postgres(_Fails(exc), tmp_path)
@@ -82,9 +83,10 @@ def test_a_refused_socket_names_postgres_the_operation_and_a_fix(tmp_path):
     assert "Unix socket" in msg and "--data-dir" in msg
 
 
-def test_a_socket_refused_before_any_path_does_not_promise_a_data_dir_fix(tmp_path):
+def test_a_socket_refused_before_any_path_does_not_promise_a_data_dir_fix(tmp_path, monkeypatch):
     """Sai's retest, Dec 2026: socket creation failed with no file name, and a fresh
     writable --data-dir did not help; the advice must not imply that it would."""
+    monkeypatch.setattr(local_stack, "_running_as_root", lambda: False)
     exc = PermissionError(1, "Operation not permitted")  # no filename: before any bind
     with pytest.raises(RuntimeError) as info:
         local_stack._start_postgres(_Fails(exc), tmp_path)
@@ -95,7 +97,21 @@ def test_a_socket_refused_before_any_path_does_not_promise_a_data_dir_fix(tmp_pa
     assert "try --data-dir on a local disk you own" not in msg
 
 
-def test_other_start_errors_keep_the_data_dir_hint(tmp_path):
+def test_as_root_a_chown_or_setuid_failure_says_to_run_as_a_normal_user(tmp_path, monkeypatch):
+    """A retest, Dec 2026: as root, pgserver's chown and setuid failed with EINVAL."""
+    monkeypatch.setattr(local_stack, "_running_as_root", lambda: True)
+    exc = OSError(22, "Invalid argument", str(tmp_path))
+    with pytest.raises(RuntimeError) as info:
+        local_stack._start_postgres(_Fails(exc), tmp_path)
+    msg = str(info.value)
+    assert "OSError: Invalid argument" in msg
+    assert "running as root" in msg and "chown" in msg and "setuid" in msg
+    assert "Run crashtest as a normal, non-root user" in msg
+    assert "try --data-dir" not in msg
+
+
+def test_other_start_errors_keep_the_data_dir_hint(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_stack, "_running_as_root", lambda: False)
     exc = OSError(28, "No space left on device", str(tmp_path))
     with pytest.raises(RuntimeError, match="try --data-dir on a local disk you own"):
         local_stack._start_postgres(_Fails(exc), tmp_path)
