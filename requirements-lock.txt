@@ -50,7 +50,7 @@ pywin32==312
 PyYAML==6.0.4
 referencing==0.37.0
 rpds-py==2026.9.1
-ruff==0.17.5
+ruff==0.17.6
 sse-starlette==3.7.1
 starlette==1.10.0
 truststore==0.10.5
