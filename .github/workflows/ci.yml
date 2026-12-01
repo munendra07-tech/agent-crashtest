@@ -1,8 +1,12 @@
 name: CI
 
 on:
+  # Pushes run CI on main only; every other branch is tested through its pull request.
+  # Running both doubled every Dependabot run (and the demand for scarce macOS runners).
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
