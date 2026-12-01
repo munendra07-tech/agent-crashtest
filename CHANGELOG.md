@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.0 (1 December 2026): honest PASS reports, strict example settings, an OpenAI Agents SDK example
+
+Shaped by three independent reviews: two by Sai (#22) and a third review of `main`. No verdict, checker or contract change: every trial is still judged from the sink's rows, and existing JSON keys are unchanged (some are added). Upgrade with `pip install -U "agent-crashtest[local]"`. Two things read differently: the PASS headline now says the agent's `done` is not verified, and the OpenAI Agents SDK example's settings must be spelt exactly (a typo stops it with exit code 2).
+
 From a third independent review of `main` at 904d366 (1 December 2026). It confirmed the OpenAI Agents SDK default text, the sink's idempotency (repeats replay the same row, a changed body gets 409, a null key is never deduplicated), the lost-response window, the example's connect-failure detail and the typo exit, and 123 tests that need no PostgreSQL. Its live trial could not run, because the bundled PostgreSQL failed on `chown`/`setuid`:
 - **The OpenAI Agents SDK example's own error handler no longer passes the exception's message to the model,** only its type, as the SDK's default does. A message can carry URLs, headers or other details a model should not see.
 - **Running as root gets the right startup advice.** As root, pgserver creates a `pgserver` user, `chown`s the data directory to it and starts PostgreSQL as that user (`setuid`), because PostgreSQL refuses to run as root. A container or sandbox that does not allow that fails, often with "Invalid argument". The error now says so and says to run as a normal, non-root user, instead of suggesting `--data-dir`.
