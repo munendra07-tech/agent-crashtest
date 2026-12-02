@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`crashtest init-agent my_agent.py` writes a ready-to-edit agent script,** prompted by community feedback asking for an easier way to wrap an existing agent. It follows the `crashtest run` contract, passes `refunds` unedited, and marks where your own agent or MCP client goes. An existing file is overwritten only with `--force`.
 - **`--database-url`: use your own PostgreSQL instead of the bundled one** (`serve`, `run` and `selftest`, or `CRASHTEST_DATABASE_URL`). This is for sandboxes, containers and root shells where pgserver cannot start, as two testers hit in December 2026. With it the `local` extra isn't needed, and CI's new `external-database` job runs all four scenarios' selftests against a PostgreSQL service over TCP, installed without pgserver. Safety:
   - crashtest refuses a database that holds any table besides the sink's own (`refunds`, `request_log`, `faults`), or a `refunds` table that is not the sink's, so a test refund can never land among real data;
   - the password is hidden in everything it prints;

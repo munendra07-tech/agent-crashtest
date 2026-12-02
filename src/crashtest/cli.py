@@ -14,6 +14,7 @@
                                         the same, with the connection cut before the
                                         request reaches the server (experiment 008)
     crashtest selftest [--scenario S]   check the harness itself with both example agents
+    crashtest init-agent PATH [--force] write a ready-to-edit script for your own agent
 
 The MCP server has two tools: `issue_refund(order_id, amount_cents, idempotency_key?)`
 and the read-only `check_refund_status(order_id)`, which says whether a refund exists.
@@ -57,6 +58,8 @@ if TYPE_CHECKING:
     from crashtest.experiment.local_stack import Stack
 
 STATE_FILE = Path(".crashtest-stack.json")
+# What `init-agent` writes: examples/stable_key_agent.py with a marked place for your code.
+AGENT_TEMPLATE = Path(__file__).with_name("agent_template.py")
 DOCKER_SINK_URL = "http://localhost:8101"
 DEFAULT_AMOUNT_CENTS = 2500
 
@@ -535,6 +538,34 @@ def cmd_run(args: argparse.Namespace) -> int:
     return run.exit_code
 
 
+def cmd_init_agent(args: argparse.Namespace) -> int:
+    """`crashtest init-agent PATH`: write a ready-to-edit agent script."""
+    path = Path(args.path)
+    template = AGENT_TEMPLATE.read_text(encoding="utf-8")
+    try:
+        with path.open("w" if args.force else "x", encoding="utf-8") as f:
+            f.write(template)
+    except FileExistsError:
+        print(
+            f"crashtest: {args.path} already exists; nothing was written. "
+            "Choose another path, or pass --force to overwrite it.",
+            file=sys.stderr,
+        )
+        return 2
+    except OSError as exc:
+        print(f"crashtest: cannot write {args.path}: {exc}", file=sys.stderr)
+        return 2
+    shown = f'"{args.path}"' if " " in args.path else args.path
+    print(
+        f"Wrote {args.path}\n\n"
+        "Next steps:\n"
+        f"  1. Edit the section marked '>>> YOUR AGENT HERE' in {shown}\n"
+        "  2. crashtest selftest\n"
+        f"  3. crashtest run refunds --agent {shown}"
+    )
+    return 0
+
+
 def _version() -> str:
     from importlib import metadata
 
@@ -751,6 +782,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     selftest.set_defaults(func=cmd_selftest)
+
+    init_agent = sub.add_parser(
+        "init-agent",
+        help="write a ready-to-edit script for testing your own agent",
+        description=(
+            "Write a Python agent script that follows the contract of `crashtest run`. "
+            "Unedited, it passes `crashtest run refunds`; put your own agent or MCP client "
+            "in its marked section. An existing file is not overwritten without --force "
+            "(exit code 2)."
+        ),
+    )
+    init_agent.add_argument("path", help="the script to write, for example my_agent.py")
+    init_agent.add_argument("--force", action="store_true", help="overwrite an existing file")
+    init_agent.set_defaults(func=cmd_init_agent)
     return parser
 
 

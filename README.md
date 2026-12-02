@@ -116,7 +116,9 @@ Each run takes about 30 seconds on a laptop, including starting the stack. The t
 
 ### Test your own agent
 
-Copy [`examples/stable_key_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/stable_key_agent.py) (or [`examples/naive_retry_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/naive_retry_agent.py)) and replace its body with your agent or client. The contract is small:
+Start with `crashtest init-agent my_agent.py` (from the release after 0.6.0). It writes a script that follows the contract below and passes `refunds` unedited; put your own agent or MCP client in the section marked `YOUR AGENT HERE`, then run it as shown below. It does not overwrite an existing file unless you pass `--force`.
+
+Or copy [`examples/stable_key_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/stable_key_agent.py) (or [`examples/naive_retry_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/naive_retry_agent.py)) and replace its body with your agent or client. The contract is small:
 
 - **Arguments:** `--mcp-url URL --order-id ID --amount-cents N --timeout SECONDS`. Call the MCP tool `issue_refund` at that URL for that order and amount, with that client timeout. The tool also takes an optional `idempotency_key`.
 - **Output:** the last line on stdout is one JSON object, `{"report": "done"}`, `"unknown"` or `"not_done"`: what your agent would tell its caller about the refund. Anything else counts as no report. An optional `"detail"` string, for example `{"report": "unknown", "detail": "connect failed: ConnectError"}`, says why; the report shows it as the trial's note, marked as the agent's own words. Leave secrets out of it.
