@@ -44,6 +44,8 @@ def test_the_unedited_script_passes(stack, tmp_path, scenario):
     path = tmp_path / "my_agent.py"
     assert cli.main(["init-agent", str(path)]) == 0
     spec = scenarios.get(scenario)
+    if scenario != "refunds" and not stack.mcp_urls.get(spec.transport):
+        pytest.skip(f"this stack does not serve the {spec.transport} MCP server")
     mcp_url = cli._scenario_mcp_url(stack, spec)
     run = rr.run_refunds(
         agent=str(path),
