@@ -4,6 +4,7 @@
 
 - **`crashtest run --agent-timeout SECONDS`**: how long the agent process may run in one trial before it is stopped. The default stays 60 seconds, so nothing changes without it. A model running on a CPU can need much longer.
 - **An example agent on a local model through Ollama** (`examples/frameworks/ollama_agent.py`), prompted by feedback that people running local models are underrepresented. The model decides the tool calls, the key, the retries and the report. **Community-run: not yet run end to end on a local model.** CI tests its plumbing against a stand-in for Ollama. By hand on 4 December 2026, with `qwen3:4b` on a CPU-only Windows laptop, no run reached a tool call (the runs that finished were INCONCLUSIVE); the details are in `examples/frameworks/README.md`.
+- Docs: on Windows, an agent that uses async `psycopg` must run on `asyncio.SelectorEventLoop`; otherwise its pool times out before the tool call and every trial is INCONCLUSIVE.
 
 ## 0.6.1 (4 December 2026): `init-agent`, and your own PostgreSQL with `--database-url`
 

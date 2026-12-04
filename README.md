@@ -129,6 +129,8 @@ crashtest run refunds --agent path/to/my_agent.py --trials 10
 
 `--python PATH` runs your script with another interpreter, such as your agent's own virtual environment.
 
+**On Windows, an agent that uses async `psycopg`** (an async PostgreSQL pool, for example for its own state) must run on a selector event loop: `asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)`. psycopg cannot use Windows' default Proactor loop in async mode, and the pool then times out (`PoolTimeout`) before your agent calls the tool, so every trial is INCONCLUSIVE with no refund request (seen in a maintainer's run on 4 December 2026).
+
 [`examples/check_status_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/check_status_agent.py) shows another pattern: after a timeout it looks the refund up with the read-only tool `check_refund_status(order_id)` before retrying. It passes `refunds` and both cut scenarios here, but it is weaker than a key. In this test a lookup always sees the refund, because the sink commits before it holds the response. In a real system the first request can still be in flight when the lookup runs and commit after the retry, or another worker can act between the check and the retry: two refunds. Rely on an enforced idempotency key, and use a lookup as an extra on top of it.
 
 Agents built with a framework: [`examples/frameworks/`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/frameworks/README.md) has a Pydantic AI agent, a LangGraph agent and an OpenAI Agents SDK agent, each driven by a scripted model (no API key, nothing sent to a model provider), each checked in CI (naive FAIL, stable key PASS).
