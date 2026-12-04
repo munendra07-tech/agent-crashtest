@@ -233,3 +233,27 @@ def test_serve_rejects_bad_port_options(extra, message, tmp_path, monkeypatch, c
     ]
     assert cli.main(argv) == 2
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("flags", "seconds"), [((), 60.0), (("--agent-timeout", "900"), 900.0)])
+def test_run_passes_the_agent_timeout_on(monkeypatch, flags, seconds):
+    from types import SimpleNamespace
+
+    from crashtest import refund_run as rr
+
+    seen: dict = {}
+
+    def fake_run(**kwargs):
+        seen.update(kwargs)
+        raise rr.SetupError("stop here")
+
+    stack = SimpleNamespace(mcp_url="http://m", sink_url="http://s", control_token="t")
+    monkeypatch.setattr(cli, "_start_stack", lambda *a, **k: stack)
+    monkeypatch.setattr(rr, "run_refunds", fake_run)
+    assert cli.main(["run", "refunds", "--agent", "naive", *flags]) == rr.EXIT_ENVIRONMENT
+    assert seen["agent_timeout_s"] == seconds
+
+
+def test_run_rejects_an_agent_timeout_of_zero(capsys):
+    assert cli.main(["run", "refunds", "--agent", "naive", "--agent-timeout", "0"]) == 2
+    assert "--agent-timeout must be more than 0" in capsys.readouterr().err

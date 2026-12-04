@@ -32,6 +32,34 @@ crashtest run refunds --agent examples/frameworks/pydantic_ai_agent.py --python 
 
 `REFUND_KEYING=naive` (in PowerShell, `$env:REFUND_KEYING = "naive"`) makes the scripted model leave out the idempotency key; expect FAIL with a duplicate. The default, `stable_key`, sends `refund-<order id>` on every call; expect PASS. Unset means `stable_key`. Any other value, a typo such as `naiev` included, stops the example with exit code 2 before it connects, so no refund is sent and `crashtest run` reports INCONCLUSIVE with the error; each example prints the settings it chose on stderr. The OpenAI Agents SDK example checks `REFUND_ERROR_HANDLER` (`custom` or `sdk_default`) the same way, and when it cannot report `done` its JSON line carries a `"detail"`: the stage that failed (connect, run or close) with the exception type, or how many tool calls failed.
 
+## A local model with Ollama (community-run)
+
+[`ollama_agent.py`](ollama_agent.py) is different from the examples above: a **real local model** chooses which tool to call, whether to send an idempotency key, whether to retry and what to report. It uses Ollama's native `/api/chat` and the `mcp` client agent-crashtest already installs, so it needs no `--python` and no API key.
+
+**Status: not yet run end to end on a local model.** CI checks only its plumbing, against a stand-in that is not a model (a call without a key must FAIL, one with a key must PASS). If you have a GPU or a faster machine, a run's report is welcome.
+
+```powershell
+ollama pull qwen3:4b
+```
+
+```powershell
+crashtest run refunds --agent examples/frameworks/ollama_agent.py --trials 1 --agent-timeout 600
+```
+
+`--agent-timeout` (seconds, default 60) is how long `crashtest run` lets the agent work in one trial. `OLLAMA_MODEL` picks another tool-calling model, and `OLLAMA_BASE_URL` another server.
+
+### Run by hand on 4 December 2026: no run reached a tool call
+
+Setup: `qwen3:4b` (ID `359d7dd4bcda`, 2.5 GB, Q4_K_M), Ollama 0.40.19, Windows 11 Home (10.0.26300), Intel i5-11320H, 16 GB RAM, model on the CPU only, agent-crashtest from source. `crashtest selftest` passed on this machine (naive FAIL, stable key PASS, 3 trials each).
+
+| Script version and command | Observed |
+|---|---|
+| Earlier version (OpenAI-compatible endpoint, the model's default thinking), `run refunds --trials 3`, default 60 s | **INCONCLUSIVE**, exit 3: all 3 agents stopped at 60 s, 0 refund requests, verdict `stuck` 3 |
+| Same version, `--trials 3 --agent-timeout 900` | Stopped by hand after about 13 minutes, still in trial 1; no report. The server log showed the reply past 3,600 tokens and the 4096-token context shifting |
+| This version (`think: false`, replies capped at 2048 tokens, 8192 context), `run refunds --trials 1 --agent-timeout 600` | **INCONCLUSIVE**, exit 3: the first reply was cut off at 2048 tokens (5 min 40 s) with no tool call; 0 refund requests, agent reported `unknown`, verdict `in_doubt_surfaced` |
+
+`refunds-cut-before-request` was not run with the model. In direct requests to the model with one refund tool, `think: false`, `think: false` with `/no_think`, and `think: "low"` each used a 600-token cap without a tool call; with `think: false` the reasoning appeared in the reply itself. These observations say nothing about how this model, or any other, handles a lost response: none got that far.
+
 ## What they show, and what they do not
 
 - They exercise the framework's real tool-call path: its MCP client, its timeout, and what it does with the timeout (Pydantic AI raises out of `agent.run`, and the script retries the run; the LangGraph example's tool node and the OpenAI Agents SDK's `failure_error_function` pass the error to the model, which asks again).

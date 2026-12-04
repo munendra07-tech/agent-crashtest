@@ -496,6 +496,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         if args.trials < 1:
             raise rr.SetupError("--trials must be at least 1")
+        if not args.agent_timeout > 0:
+            raise rr.SetupError("--agent-timeout must be more than 0 seconds")
         lost_response = args.scenario == "refunds"
         if lost_response and client_timeout >= args.fault_delay:
             raise rr.SetupError(
@@ -514,6 +516,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 client_timeout_s=client_timeout,
                 fault_delay_s=args.fault_delay,
                 amount_cents=args.amount_cents,
+                agent_timeout_s=args.agent_timeout,
                 fail_on_report_mismatch=args.fail_on_report_mismatch,
                 control_token=stack.control_token,
                 scenario=args.scenario,
@@ -724,6 +727,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="the timeout passed to the agent, in seconds (default: the scenario's, 2 s; "
         "10 s for refunds-cut-mid-stream, whose tool pauses 3 s, and for "
         "refunds-agent-restart)",
+    )
+    run.add_argument(
+        "--agent-timeout",
+        type=float,
+        default=60.0,
+        help="seconds the agent process may run in one trial before it is stopped "
+        "(default 60); raise it for a slow agent, such as one on a local model",
     )
     run.add_argument(
         "--fault-delay",
