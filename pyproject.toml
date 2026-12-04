@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-crashtest"
-version = "0.6.1"
+version = "0.6.2"
 description = "Crash-test your AI agent's MCP tool calls: after a lost response, did the refund happen once, twice, or not at all?"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -26,6 +26,9 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "httpx>=0.27",
     "psycopg[binary,pool]>=3.2",
+    # opentelemetry-api 1.46.0 (4 Dec 2026) breaks FastAPI 0.165's telemetry: every
+    # request to the sink raised TypeError in get_logger(). Lift once they agree again.
+    "opentelemetry-api<1.46",
 ]
 
 [project.urls]
