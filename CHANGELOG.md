@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Docs: the Claude Code guide is verified by hand once over HTTP on Windows (#18): Claude Code 2.1.335 found both tools, called `issue_refund` once with an idempotency key it made up, checked the status, and the verdict was `correct`. Its tool timeout outlasted the 30 s hold, so the run shows that the setup works, not what Claude Code does after a lost reply.
+
 ## 0.6.2 (4 December 2026): hotfix for fresh installs
 
 - **Fresh installs work again.** `opentelemetry-api` 1.46.0, released on 4 December 2026, is incompatible with FastAPI 0.165: every request to the sink raised `TypeError` in `get_logger()`, so `crashtest selftest` and `run` failed on any new install of 0.6.1 or earlier. agent-crashtest now requires `opentelemetry-api<1.46` until the two agree. Existing environments with an older `opentelemetry-api` were not affected. If you installed after that release, upgrade: `pip install -U "agent-crashtest[local]"`.
