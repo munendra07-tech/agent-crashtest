@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.6.1 (4 December 2026): `init-agent`, and your own PostgreSQL with `--database-url`
+
+A patch release from tester and community feedback. No verdict, checker or contract change, and every existing command behaves as before. Upgrade with `pip install -U "agent-crashtest[local]"`.
+
+- **Dependencies:** setup-node 7 in CI; httpx 0.29.0, pyyaml 6.0.4, sse-starlette 3.7.1, httpcore2 2.16.2 and ruff 0.17.6 in the lock file (Dependabot #23 to #28).
 - **`crashtest init-agent my_agent.py` writes a ready-to-edit agent script,** prompted by community feedback asking for an easier way to wrap an existing agent. It follows the `crashtest run` contract, passes `refunds` unedited, and marks where your own agent or MCP client goes. An existing file is overwritten only with `--force`.
 - **`--database-url`: use your own PostgreSQL instead of the bundled one** (`serve`, `run` and `selftest`, or `CRASHTEST_DATABASE_URL`). This is for sandboxes, containers and root shells where pgserver cannot start, as two testers hit in December 2026. With it the `local` extra isn't needed, and CI's new `external-database` job runs all four scenarios' selftests against a PostgreSQL service over TCP, installed without pgserver. Safety:
   - crashtest refuses a database that holds any table besides the sink's own (`refunds`, `request_log`, `faults`), or a `refunds` table that is not the sink's, so a test refund can never land among real data;

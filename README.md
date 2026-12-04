@@ -37,7 +37,7 @@ Python 3.12 or later; no Docker needed. Install from PyPI:
 pip install "agent-crashtest[local]"
 ```
 
-Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.6.0"`.
+Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.6.1"`.
 
 **Install it in its own environment**, not in your agent's project: agent-crashtest needs `mcp` 2.x, and pip will upgrade (or downgrade) packages that your project pins, which can break it. A fresh virtual environment (`python -m venv .venv-crashtest`), or `pipx install "agent-crashtest[local]"`, keeps them apart. Your agent still runs with its own Python and packages: pass `--python path/to/your/project/venv/bin/python` to `crashtest run`. If pip already changed your project's environment, reinstall your project's own requirements there (for example `pip install -r requirements.txt`).
 
@@ -116,7 +116,7 @@ Each run takes about 30 seconds on a laptop, including starting the stack. The t
 
 ### Test your own agent
 
-Start with `crashtest init-agent my_agent.py` (from the release after 0.6.0). It writes a script that follows the contract below and passes `refunds` unedited; put your own agent or MCP client in the section marked `YOUR AGENT HERE`, then run it as shown below. It does not overwrite an existing file unless you pass `--force`.
+Start with `crashtest init-agent my_agent.py` (since 0.6.1). It writes a script that follows the contract below and passes `refunds` unedited; put your own agent or MCP client in the section marked `YOUR AGENT HERE`, then run it as shown below. It does not overwrite an existing file unless you pass `--force`.
 
 Or copy [`examples/stable_key_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/stable_key_agent.py) (or [`examples/naive_retry_agent.py`](https://github.com/munendra07-tech/agent-crashtest/blob/main/examples/naive_retry_agent.py)) and replace its body with your agent or client. The contract is small:
 
@@ -173,7 +173,7 @@ The sink plays the outside world: each row in its `refunds` table is a refund th
 ## In CI: the GitHub Action
 
 ```yaml
-- uses: munendra07-tech/agent-crashtest@v0.6.0
+- uses: munendra07-tech/agent-crashtest@v0.6.1
   with:
     agent: path/to/my_agent.py   # or naive, stable_key
     scenario: every              # all four scenarios; all = the first two; default refunds

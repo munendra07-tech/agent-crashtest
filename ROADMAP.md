@@ -11,6 +11,7 @@ Released (see [CHANGELOG.md](CHANGELOG.md)):
 - [x] 0.4.1: an agent that fails before calling the tool is reported once; the first PyPI upload
 - [x] 0.5.0: a fourth scenario, `refunds-agent-restart` (the agent's own process crashes after the refund committed and is restarted); fixes from the first independent tester report (#21)
 - [x] 0.6.0: a PASS report that says the agent's `done` is not verified; strict settings in the framework examples; an OpenAI Agents SDK example; the Action's `scenario: every`; clearer startup errors (from three independent reviews, #22)
+- [x] 0.6.1: `crashtest init-agent` (a ready-to-edit agent script) and `--database-url` (your own PostgreSQL over TCP, for sandboxes and containers)
 
 Next:
 - [ ] Independent tester reports (the goal: 5, on at least 2 setups; the first came in for 0.4.1, #21); share yours in [Discussions](https://github.com/munendra07-tech/agent-crashtest/discussions/16)
@@ -18,7 +19,7 @@ Next:
 - [ ] More example agents for other clients and frameworks (#9)
 - [ ] A partial-refund scenario: two legitimate refunds on one order, each with its own ID, so a test shows that a key per order is not enough there (from a tester report, December 2026)
 - [ ] Independent workers: two workers on the same refund job must derive the same key (Sai's proposal; design in [docs/proposals/independent-workers.md](docs/proposals/independent-workers.md))
-- [x] A database option for `serve`, `run` and `selftest` that uses an existing PostgreSQL over TCP (`--database-url`), for environments that forbid Unix sockets or run as root (on `main`, in the next release)
+- [x] A database option for `serve`, `run` and `selftest` that uses an existing PostgreSQL over TCP (`--database-url`), for environments that forbid Unix sockets or run as root (0.6.1)
 
 Later: a second kind of side effect besides refunds, so the same checks cover more than payments.
 
