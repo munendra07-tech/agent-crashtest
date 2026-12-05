@@ -8,7 +8,7 @@
 
 <p align="center">▶ <a href="https://github.com/munendra07-tech/agent-crashtest/releases/download/v0.4.0/agent-crashtest-demo-v0.4.0.mp4"><b>Watch the 1:40 demo</b></a>: an animated explainer and a real run on Windows (recorded with v0.3.1; these results are unchanged in v0.4.0; synthetic narration).</p>
 
-<p align="center">📝 <a href="https://dev.to/ravi07/field-note-same-error-opposite-truth-ej2"><b>Field note: same error, opposite truth</b></a>: what the experiments found, and why "retry on error" and "never retry" are both wrong.</p>
+<p align="center">📝 <a href="https://dev.to/ravi07/field-note-same-error-opposite-truth-ej2"><b>Field note: same error, opposite truth</b></a>: what the experiments found, and why "retry on error" and "never retry" are both wrong.<br>📝 <a href="https://dev.to/ravi07/field-note-what-your-openai-agent-sees-when-a-tool-call-fails-1fio"><b>Field note: what your OpenAI agent sees when a tool call fails</b></a>: the OpenAI Agents SDK's default error message, and why the safety has to live in the operation.</p>
 
 Agents call tools that move money, send email and write records. When a response is lost or a connection drops mid-call, something usually retries, and the effect can happen twice, or the agent gives up on a refund that never happened. `agent-crashtest` gives your agent a fake refund tool over MCP, breaks the call on purpose, and counts how many refunds actually happened. You get a PASS/FAIL report that says what was observed, the likely cause and how to fix it.
 
