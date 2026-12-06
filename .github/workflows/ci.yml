@@ -165,6 +165,25 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: '"$BIN/python" "$GITHUB_WORKSPACE/tests/check_controller.py" controller-pgdata'
 
+  devcontainer:
+    # The "Open in GitHub Codespaces" setup (.devcontainer/devcontainer.json): build the
+    # container as Codespaces would, run its postCreateCommand, then the selftest and
+    # init-agent inside it, as the image's non-root user.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the dev container and run the selftest in it
+        uses: devcontainers/ci@v0.3
+        with:
+          push: never
+          runCmd: |
+            set -e
+            crashtest --version
+            crashtest selftest --trials 2
+            cd "$(mktemp -d)"
+            crashtest init-agent my_agent.py
+            crashtest run refunds --agent my_agent.py --trials 2
+
   external-database:
     # --database-url: an existing PostgreSQL over TCP instead of the bundled one, for
     # sandboxes where pgserver cannot start. Installed WITHOUT the local extra, so this

@@ -31,7 +31,11 @@ A lost response is ordinary: a timeout, a dropped connection, a restarted worker
 
 ## Quickstart
 
-Python 3.12 or later; no Docker needed. Install from PyPI:
+**Try it in your browser, with nothing to install:** [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/munendra07-tech/agent-crashtest?quickstart=1)
+
+It opens a ready environment with agent-crashtest installed. In its terminal, run `crashtest selftest`, then `crashtest init-agent my_agent.py` to start testing your own agent. (Codespaces runs in your GitHub account and uses its free monthly hours.)
+
+Or install it locally. You need Python 3.12 or later, and no Docker. Install from PyPI:
 
 ```powershell
 pip install "agent-crashtest[local]"

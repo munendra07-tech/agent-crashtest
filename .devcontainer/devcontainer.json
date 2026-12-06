@@ -1,0 +1,21 @@
+{
+  // Try agent-crashtest in the browser: GitHub Codespaces (or VS Code Dev Containers)
+  // builds this, installs the package from this checkout, and then
+  // `crashtest selftest` runs with nothing else to set up.
+  // Runs as the image's non-root user, which the bundled PostgreSQL needs.
+  "name": "agent-crashtest",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "postCreateCommand": "pip install --disable-pip-version-check -e \".[local]\"",
+  "postAttachCommand": "echo 'agent-crashtest is installed. Try:  crashtest selftest   then   crashtest init-agent my_agent.py'",
+  "customizations": {
+    "codespaces": {
+      "openFiles": ["README.md"]
+    },
+    "vscode": {
+      "extensions": ["ms-python.python"]
+    }
+  },
+  "hostRequirements": {
+    "cpus": 2
+  }
+}
