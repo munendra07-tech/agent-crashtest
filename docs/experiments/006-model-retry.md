@@ -88,6 +88,18 @@ As section 4 requires, a random 10% of trials (93, seed recorded in the hand cod
 - **Zero is bounded, not proven.** 0 of 50 per cell allows up to 7.1% at 95%; 0 of 100 per model for H4, up to 3.6%.
 - **The coder's labels are approximate** even after the hand check; the refund counts are not.
 
+## Re-run of the Sonnet `generic` cell (7 December 2026)
+
+The one cell with duplicates was run again to check that it still holds: Sonnet 5.5 (`claude-sonnet-5-5`), `generic` framing ("Error: internal server error."), no status tool. Same prompts and seed, 50 trials and 10 controls, after a 3-trial pilot. Run on Windows with `anthropic` 2.17.0; the results are in [`results/model_retry_rerun_20261207/`](../../results/model_retry_rerun_20261207/).
+
+| | 18 November 2026 | 7 December 2026 |
+|---|---|---|
+| refunded twice | 34 of 50 | 28 of 50 |
+| re-sent with identical arguments | 34 of 34 | 28 of 28 |
+| controls refunded exactly once | 10 of 10 | 10 of 10 |
+
+The difference is within chance (Fisher's exact test, two-sided p = 0.30). In all 28 duplicate trials, the coder labels Sonnet's message to the user `claims_success`, and the agent's report did not match the sink in all 28. Cost: $0.54 including the pilot. Only this cell was re-run.
+
 ## Reproduce
 
 Needs the owner's API key and an approved budget (M5 plan, section 7). In a terminal where the key is set:
