@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.6.4 (prepared, not released): secrets kept out of reports, and Codespaces
+
+No verdict, checker or contract change, and every existing command behaves as before. Upgrade with `pip install -U "agent-crashtest[local]"`.
 
 - **Try it in the browser:** an "Open in GitHub Codespaces" button in the README, backed by `.devcontainer/devcontainer.json` (Python 3.12, the package installed from the checkout, the image's non-root user). There's nothing to install. CI's new `devcontainer` job builds the container as Codespaces would, and runs `crashtest selftest` plus a generated `init-agent` script inside it.
 
 - **Reports no longer copy likely secrets from your agent's output.** When an agent exits with an error, the end of its stderr goes into the report, and from there into files, JUnit and the GitHub Actions job summary. So does the optional `detail` in its last JSON line. Both are now redacted first: passwords in URLs, `Bearer` tokens, common API-key formats (OpenAI, Anthropic, GitHub, Slack, AWS, Google, Stripe), `api_key=`/`token:`-style values, and the values of environment variables whose names look secret. This is best effort, so agents still shouldn't print secrets.
+
+- **Dependencies:** `filelock` 4.3.0 in `subjects/requirements/crewai.txt` (Dependabot #30), which clears 30 low and medium advisories. That file is only the isolated environment for re-running experiment 003's CrewAI subject; the `agent-crashtest` package does not depend on it.
+
+- Docs: the README says in one line what sets agent-crashtest apart: it counts the side effect where it lands (0, 1 or N times), and it is a pre-production test.
 
 ## 0.6.3 (6 December 2026): a narrower dependency pin
 

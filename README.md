@@ -12,6 +12,8 @@
 
 Agents call tools that move money, send email and write records. When a response is lost or a connection drops mid-call, something usually retries, and the effect can happen twice, or the agent gives up on a refund that never happened. `agent-crashtest` gives your agent a fake refund tool over MCP, breaks the call on purpose, and counts how many refunds actually happened. You get a PASS/FAIL report that says what was observed, the likely cause and how to fix it.
 
+**Fault injection breaks the call; agent-crashtest also tells you whether the side effect happened 0, 1 or N times.** It counts the refunds in the database where they land, not in the agent's traffic or its own report. It is a pre-production test: it shows how your agent behaves under these faults, and does not make production safe.
+
 **What it tests, exactly:** one simulated refund tool (`issue_refund`) over MCP, and four faults, called scenarios:
 
 | Scenario | What breaks | Was a refund made? | What a safe agent does |
