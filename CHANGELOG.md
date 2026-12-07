@@ -4,6 +4,8 @@
 
 - **Try it in the browser:** an "Open in GitHub Codespaces" button in the README, backed by `.devcontainer/devcontainer.json` (Python 3.12, the package installed from the checkout, the image's non-root user). There's nothing to install. CI's new `devcontainer` job builds the container as Codespaces would, and runs `crashtest selftest` plus a generated `init-agent` script inside it.
 
+- **Reports no longer copy likely secrets from your agent's output.** When an agent exits with an error, the end of its stderr goes into the report, and from there into files, JUnit and the GitHub Actions job summary. So does the optional `detail` in its last JSON line. Both are now redacted first: passwords in URLs, `Bearer` tokens, common API-key formats (OpenAI, Anthropic, GitHub, Slack, AWS, Google, Stripe), `api_key=`/`token:`-style values, and the values of environment variables whose names look secret. This is best effort, so agents still shouldn't print secrets.
+
 ## 0.6.3 (6 December 2026): a narrower dependency pin
 
 - **Only the one broken `opentelemetry-api` release is excluded now.** 0.6.2 required `opentelemetry-api<1.46` after 1.46.0 broke FastAPI 0.165.1. Both projects have since fixed it: `opentelemetry-api` 1.46.1 works with FastAPI 0.165.1, and FastAPI 0.165.2 works with `opentelemetry-api` 1.46.0 (each checked with `crashtest selftest`, 6 December 2026). agent-crashtest now requires `opentelemetry-api!=1.46.0`, so it no longer holds back newer releases or conflicts with packages that need them.

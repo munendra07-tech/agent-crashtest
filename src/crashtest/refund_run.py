@@ -41,6 +41,7 @@ import httpx
 from crashtest import control_token as ct
 from crashtest import scenarios
 from crashtest.cli import judge
+from crashtest.redact import redact
 
 # The two example agents, by the names `--agent` accepts.
 BUILTIN_AGENTS = {
@@ -273,7 +274,7 @@ def _agent_detail(stdout: str, limit: int = 300) -> str:
         except ValueError:
             continue
         if isinstance(obj, dict) and isinstance(obj.get("detail"), str):
-            return " ".join(obj["detail"].split())[:limit]
+            return " ".join(redact(obj["detail"]).split())[:limit]
         break
     return ""
 
@@ -394,7 +395,7 @@ def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str
         raise SetupError(f"cannot start the agent ({' '.join(argv[:2])}): {exc}") from exc
     note = ""
     if proc.returncode != 0:
-        note = f"agent exited with code {proc.returncode}: {_tail(proc.stderr)}"
+        note = f"agent exited with code {proc.returncode}: {_tail(redact(proc.stderr))}"
     return proc.returncode, proc.stdout, note
 
 
@@ -493,7 +494,7 @@ def _run_killed_after_commit(
             note = ""
             if proc.returncode != 0:
                 stderr = err.read().decode("utf-8", errors="replace")
-                note = f"agent exited with code {proc.returncode}: {_tail(stderr)}"
+                note = f"agent exited with code {proc.returncode}: {_tail(redact(stderr))}"
             return proc.returncode, stdout, note
     rec["confirmed"] = (
         rec["refunds_at_kill"] == 1
