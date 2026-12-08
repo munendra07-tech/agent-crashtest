@@ -299,3 +299,5 @@ Bug reports, reproductions and "my agent failed and I don't know why" questions 
 - [docs/research.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/research.md): the experiments behind the tool, their results table and related work.
 - [docs/development.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/development.md): running everything from a clone (Windows, Docker, Linux or macOS), the checks and the repository layout.
 - [docs/contract.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/contract.md): what each verdict means. [docs/scenarios.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/scenarios.md): each scenario's ground truth and limits.
+
+<!-- mcp-name: io.github.munendra07-tech/agent-crashtest -->

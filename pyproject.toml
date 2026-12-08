@@ -18,6 +18,7 @@ classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Testing",
 ]
 dependencies = [
@@ -40,6 +41,8 @@ Changelog = "https://github.com/munendra07-tech/agent-crashtest/blob/main/CHANGE
 
 [project.scripts]
 crashtest = "crashtest.cli:main"
+# The same command under the package name, so `uvx agent-crashtest ...` works (MCP Registry).
+agent-crashtest = "crashtest.cli:main"
 
 [project.optional-dependencies]
 # A pip-installable PostgreSQL, so `crashtest serve` runs without Docker.

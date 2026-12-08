@@ -10,6 +10,8 @@ No verdict, checker or contract change, and every existing command behaves as be
 
 - **Dependencies:** `filelock` 4.3.0 in `subjects/requirements/crewai.txt` (Dependabot #30), which clears 30 low and medium advisories. That file is only the isolated environment for re-running experiment 003's CrewAI subject; the `agent-crashtest` package does not depend on it.
 
+- **`agent-crashtest` is also a command name,** the same as `crashtest`, so `uvx agent-crashtest controller --stdio` works. With a new `server.json` and a hidden `mcp-name` line in the README, this lets the test controller be listed in the official MCP Registry, described as a test harness that needs `crashtest serve` running.
+
 - Docs: the README says in one line what sets agent-crashtest apart: it counts the side effect where it lands (0, 1 or N times), and it is a pre-production test.
 
 ## 0.6.3 (6 December 2026): a narrower dependency pin

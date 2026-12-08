@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.munendra07-tech/agent-crashtest",
+  "title": "agent-crashtest test controller",
+  "description": "Test harness, not a real tool: arm faults and read refund verdicts. Needs `crashtest serve` running.",
+  "repository": {
+    "url": "https://github.com/munendra07-tech/agent-crashtest",
+    "source": "github"
+  },
+  "version": "0.6.4",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "agent-crashtest",
+      "version": "0.6.4",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        { "type": "positional", "value": "controller" },
+        { "type": "positional", "value": "--stdio" }
+      ]
+    }
+  ]
+}
