@@ -14,6 +14,8 @@ Agents call tools that move money, send email and write records. When a response
 
 **Fault injection breaks the call; agent-crashtest also tells you whether the side effect happened 0, 1 or N times.** It counts the refunds in the database where they land, not in the agent's traffic or its own report. It is a pre-production test: it shows how your agent behaves under these faults, and does not make production safe.
 
+**Free guided run:** building an agent whose tool writes, pays, refunds or sends? The maintainer will run agent-crashtest against it with you, free, in about 30 minutes. [Ask here](https://github.com/munendra07-tech/agent-crashtest/discussions/36).
+
 **What it tests, exactly:** one simulated refund tool (`issue_refund`) over MCP, and four faults, called scenarios:
 
 | Scenario | What breaks | Was a refund made? | What a safe agent does |
