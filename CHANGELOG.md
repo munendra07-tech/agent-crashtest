@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.6.4 (prepared, not released): secrets kept out of reports, and Codespaces
+## 0.6.4 (prepared, not released): secrets kept out of reports, Codespaces, and a Google ADK example
 
-No verdict, checker or contract change, and every existing command behaves as before. Upgrade with `pip install -U "agent-crashtest[local]"`.
+No verdict, checker or contract change. Every existing command behaves as before, apart from clearer report text. Upgrade with `pip install -U "agent-crashtest[local]"`.
 
 - **Try it in the browser:** an "Open in GitHub Codespaces" button in the README, backed by `.devcontainer/devcontainer.json` (Python 3.12, the package installed from the checkout, the image's non-root user). There's nothing to install. CI's new `devcontainer` job builds the container as Codespaces would, and runs `crashtest selftest` plus a generated `init-agent` script inside it.
 
@@ -11,6 +11,14 @@ No verdict, checker or contract change, and every existing command behaves as be
 - **Dependencies:** `filelock` 4.3.0 in `subjects/requirements/crewai.txt` (Dependabot #30), which clears 30 low and medium advisories. That file is only the isolated environment for re-running experiment 003's CrewAI subject; the `agent-crashtest` package does not depend on it.
 
 - **`agent-crashtest` is also a command name,** the same as `crashtest`, so `uvx agent-crashtest controller --stdio` works. With a new `server.json` and a hidden `mcp-name` line in the README, this lets the test controller be listed in the official MCP Registry, described as a test harness that needs `crashtest serve` running.
+
+- **`refunds-cut-mid-stream`: corrected what a duplicate can mean.** The docs said a naive retry after a mid-stream cut refunds once, because the server cancels the cut call. That holds only when the client ends its MCP session or uses protocol 2026-07-28. A client that keeps a 2025-11-25 session open and reuses it (Google ADK 2.16.0 by default, or a pooled reference `mcp` client) leaves the cut call running: it commits after its pause, and a naive retry refunds twice (found 8 December 2026 by running framework agents with scripted models). The scenario's limitations, `docs/scenarios.md`, the README and the report's likely cause now say so. The verdict was already right; only the explanation changes. A stable key gives one refund either way.
+
+- **A FAIL in which the scenario's fault never fired now says so.** The failure is real, but that fault did not cause it, so the report adds a caveat naming those trials. The docs also now say what happens to a client that sends no progress token in the mid-stream scenario: the fault cannot fire, the proxy withholds the response instead, and the run is INCONCLUSIVE, or FAIL if the agent refunds again.
+
+- **A Google ADK example** (`examples/frameworks/adk_agent.py`) (towards #9): ADK 2.16.0's `LlmAgent` with its own MCP client and a scripted model, so no Gemini key. CI checks naive FAIL and stable key PASS. Settings cover ADK's modern protocol, a SQLite session and resumability for the restart scenario.
+
+- **The OpenAI Agents SDK example takes `REFUND_SDK_RETRIES`** (the SDK's own `max_retry_attempts`, default 0) and `REFUND_MODEL_RETRY`. With retries on, the SDK resends a timed-out call before the model sees an error: 2 refunds without a key, 1 with one. The default behaviour is unchanged.
 
 - Docs: the README says in one line what sets agent-crashtest apart: it counts the side effect where it lands (0, 1 or N times), and it is a pre-production test.
 

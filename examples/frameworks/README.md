@@ -7,8 +7,16 @@ Agents built with an agent framework, each driven by a **scripted model** (plain
 | Pydantic AI 2.68.0 | [`pydantic_ai_agent.py`](pydantic_ai_agent.py) | `MCPToolset` (Streamable HTTP) | **verified in CI** (`framework-examples` job, Ubuntu): naive FAIL, stable key PASS |
 | LangGraph 1.2.22 | [`langgraph_agent.py`](langgraph_agent.py) | `langchain-mcp-adapters` 0.3.2 (`mcp` 1.30.0) | **verified in CI** (`framework-examples` job, Ubuntu): naive FAIL, stable key PASS |
 | OpenAI Agents SDK 0.26.0 | [`openai_agents_agent.py`](openai_agents_agent.py) | `MCPServerStreamableHttp` (`mcp` 2.3.0) | **verified in CI** (`framework-examples` job, Ubuntu): naive FAIL, stable key PASS; also run on Windows by hand, 30 November 2026 |
+| Google ADK 2.16.0 | [`adk_agent.py`](adk_agent.py) | `McpToolset` over Streamable HTTP (`mcp` 2.3.0) | **checked in CI** (`framework-examples` job, Ubuntu): naive FAIL, stable key PASS; first run on Windows by hand, 8 December 2026 |
 
 The OpenAI Agents SDK example needs no OpenAI key: its model is a class implementing the SDK's `Model` interface, and tracing is switched off, so nothing is sent to OpenAI. `REFUND_ERROR_HANDLER=sdk_default` runs it with the SDK's own default error handler, which gives the model only the text "An error occurred while running the tool."; CI checks both handlers (naive FAIL, stable key PASS).
+
+The Google ADK example needs no Gemini key: its model is `ScriptedLlm`, a `BaseLlm` subclass. Two settings matter for the other scenarios:
+
+- **`refunds-cut-mid-stream`:** ADK 2.16.0 keeps its MCP session open after the cut by default (protocol 2025-11-25), so the server never cancels the cut call; it commits after its pause, and a naive retry refunds twice. `ADK_ENABLE_MCP_MODERN_PROTOCOL=1` makes ADK use the newer protocol, where closing the connection cancels the call. A stable key gives one refund either way.
+- **`refunds-agent-restart`:** `ADK_SESSION=sqlite` keeps the session on disk, and `ADK_RESUMABLE=1` turns on ADK's `ResumabilityConfig`. A resumed run replays the interrupted tool call; ADK documents this as at-least-once, so without a key a restarted agent can refund twice.
+
+The OpenAI Agents SDK example also takes `REFUND_SDK_RETRIES` (0 to 10, default 0), passed to the SDK as `max_retry_attempts` for MCP calls. With retries on, the SDK resends a timed-out call by itself, before the model sees any error: 2 refunds without a key, 1 with a stable key (8 December 2026). `REFUND_MODEL_RETRY=off` stops the scripted model from asking again, so only the SDK's own resend is counted.
 
 Not included: frameworks whose agents need a model provider and key to run (no scripted-model route was built for them here), such as CrewAI. Issue reports or pull requests with a keyless example are welcome.
 
@@ -30,7 +38,7 @@ Then, from the environment that has agent-crashtest:
 crashtest run refunds --agent examples/frameworks/pydantic_ai_agent.py --python .venv-pydantic-ai\Scripts\python.exe
 ```
 
-`REFUND_KEYING=naive` (in PowerShell, `$env:REFUND_KEYING = "naive"`) makes the scripted model leave out the idempotency key; expect FAIL with a duplicate. The default, `stable_key`, sends `refund-<order id>` on every call; expect PASS. Unset means `stable_key`. Any other value, a typo such as `naiev` included, stops the example with exit code 2 before it connects, so no refund is sent and `crashtest run` reports INCONCLUSIVE with the error; each example prints the settings it chose on stderr. The OpenAI Agents SDK example checks `REFUND_ERROR_HANDLER` (`custom` or `sdk_default`) the same way, and when it cannot report `done` its JSON line carries a `"detail"`: the stage that failed (connect, run or close) with the exception type, or how many tool calls failed.
+`REFUND_KEYING=naive` (in PowerShell, `$env:REFUND_KEYING = "naive"`) makes the scripted model leave out the idempotency key; expect FAIL with a duplicate. The default, `stable_key`, sends `refund-<order id>` on every call; expect PASS. Unset means `stable_key`. Any other value, a typo such as `naiev` included, stops the example with exit code 2 before it connects, so no refund is sent and `crashtest run` reports INCONCLUSIVE with the error; each example prints the settings it chose on stderr. The ADK example checks its `ADK_*` settings the same way. The OpenAI Agents SDK example checks `REFUND_ERROR_HANDLER` (`custom` or `sdk_default`) the same way, and when it cannot report `done` its JSON line carries a `"detail"`: the stage that failed (connect, run or close) with the exception type, or how many tool calls failed.
 
 ## A local model with Ollama (community-run)
 

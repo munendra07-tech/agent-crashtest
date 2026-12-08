@@ -47,6 +47,21 @@ because `crashtest run` passes only the standard agent arguments:
   stable_key (default)  idempotency_key "refund-<order id>" on every call: PASS
   naive                 no key: the repeated call refunds again: FAIL (a duplicate)
 
+Two more variables test the SDK's own retry instead of the model's (December 2026):
+  REFUND_SDK_RETRIES  (default 0) passed as `max_retry_attempts` to
+                      MCPServerStreamableHttp: how often the SDK itself resends a
+                      failed call_tool. 0 is the SDK's default and this example's
+                      earlier behaviour. A whole number from 0 to 10.
+  REFUND_MODEL_RETRY  on (default)  the scripted model asks again after a failure
+                      off           it asks once; after a failure it answers
+                                    "unknown", so every extra tools/call request
+                                    is the SDK's
+The script logs on stderr how many times the scripted model asked for issue_refund.
+When either variable is not its default, it also counts the MCP client's call_tool
+requests (`mcp.ClientSession.call_tool`, shared and isolated sessions alike) and puts
+both counts in the JSON line's "detail", so a resend by the SDK can be told from a
+new call by the model.
+
 Same contract as examples/stable_key_agent.py: --mcp-url, --order-id,
 --amount-cents, --timeout; the last stdout line is {"report": ...}.
 Pinned and checked in CI with openai-agents==0.26.0.
@@ -62,6 +77,7 @@ import sys
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
+import mcp
 from agents import Agent, Runner, set_tracing_disabled
 from agents.items import ModelResponse
 from agents.mcp import MCPServerStreamableHttp
@@ -77,7 +93,9 @@ MAX_CALLS = 3
 SETTINGS = {
     "REFUND_KEYING": ("stable_key", ("stable_key", "naive")),
     "REFUND_ERROR_HANDLER": ("custom", ("custom", "sdk_default")),
+    "REFUND_MODEL_RETRY": ("on", ("on", "off")),
 }
+SDK_RETRIES = ("REFUND_SDK_RETRIES", "0", tuple(str(n) for n in range(11)))
 ERROR_PREFIX = "TOOL CALL FAILED: "
 SDK_DEFAULT_ERROR = "An error occurred while running the tool."
 
@@ -119,6 +137,14 @@ def settings(environ: Mapping[str, str] = os.environ) -> dict[str, str]:
                 f"{', '.join(accepted)} (unset means {default})"
             )
         chosen[name] = value
+    name, default, accepted = SDK_RETRIES
+    value = environ.get(name, default)
+    if value not in accepted:
+        raise ValueError(
+            f"{name}={value!r} is not supported; use a whole number from 0 to 10 "
+            f"(unset means {default})"
+        )
+    chosen[name] = value
     return chosen
 
 
@@ -137,9 +163,11 @@ def _kind(exc: BaseException) -> str:
 class ScriptedModel(Model):
     """Plays the model: call issue_refund until one call succeeds, then say done."""
 
-    def __init__(self, arguments: dict[str, Any]) -> None:
+    def __init__(self, arguments: dict[str, Any], retry: bool = True) -> None:
         self.arguments = arguments
+        self.retry = retry
         self.failed_calls = 0
+        self.refund_requests = 0  # how often this model asked for issue_refund
 
     async def get_response(self, system_instructions, input, *args: Any, **kwargs: Any):  # noqa: A002
         items = input if isinstance(input, list) else []
@@ -151,9 +179,10 @@ class ScriptedModel(Model):
         self.failed_calls = sum(_failed(r) for r in results)
         if results and not _failed(results[-1]):
             output: list[Any] = [_message("done")]
-        elif len(results) >= MAX_CALLS:
+        elif len(results) >= MAX_CALLS or (results and not self.retry):
             output = [_message("unknown")]  # never "done" without a success result
         else:
+            self.refund_requests += 1
             output = [
                 ResponseFunctionToolCall(
                     type="function_call",
@@ -180,9 +209,46 @@ async def refund(args: argparse.Namespace, chosen: dict[str, str]) -> dict[str, 
     if chosen["REFUND_ERROR_HANDLER"] == "custom":
         handler["failure_error_function"] = tool_error
     server = MCPServerStreamableHttp(
-        {"url": args.mcp_url}, client_session_timeout_seconds=args.timeout, **handler
+        {"url": args.mcp_url},
+        client_session_timeout_seconds=args.timeout,
+        max_retry_attempts=int(chosen["REFUND_SDK_RETRIES"]),
+        **handler,
     )
-    model = ScriptedModel(arguments)
+    print(
+        f"openai_agents_agent: client_session_timeout_seconds="
+        f"{server.client_session_timeout_seconds}, max_retry_attempts={server.max_retry_attempts}",
+        file=sys.stderr,
+    )
+    model = ScriptedModel(arguments, retry=chosen["REFUND_MODEL_RETRY"] == "on")
+    diagnostics = chosen["REFUND_SDK_RETRIES"] != "0" or chosen["REFUND_MODEL_RETRY"] == "off"
+    sent = _count_client_calls() if diagnostics else None
+    out: dict[str, str] = {}
+    try:
+        out = await _run(server, model)
+        return out
+    finally:
+        counts = f"model issue_refund calls: {model.refund_requests}"
+        if sent is not None:
+            counts += f"; MCP client call_tool requests: {sent[0]}"
+            if out:
+                out["detail"] = "; ".join(x for x in (counts, out.get("detail")) if x)
+        print(f"openai_agents_agent: {counts}", file=sys.stderr)
+
+
+def _count_client_calls() -> list[int]:
+    """Count every ClientSession.call_tool (each is one tools/call request attempt)."""
+    sent = [0]
+    original = mcp.ClientSession.call_tool
+
+    async def counted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        sent[0] += 1
+        return await original(self, *args, **kwargs)
+
+    mcp.ClientSession.call_tool = counted  # type: ignore[method-assign]
+    return sent
+
+
+async def _run(server: MCPServerStreamableHttp, model: ScriptedModel) -> dict[str, str]:
     stage = "connect"
     try:
         async with server:

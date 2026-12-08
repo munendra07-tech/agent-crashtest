@@ -279,8 +279,8 @@ jobs:
           crashtest verdict ord-insp-2
 
   framework-examples:
-    # examples/frameworks/: agents built with Pydantic AI, LangGraph and the OpenAI
-    # Agents SDK, driven by a
+    # examples/frameworks/: agents built with Pydantic AI, LangGraph, the OpenAI
+    # Agents SDK and Google ADK, driven by a
     # scripted model (no API key). Each framework gets its own Python; the naive
     # variant must FAIL (a duplicate) and the stable-key one must PASS.
     runs-on: ubuntu-latest
@@ -299,11 +299,14 @@ jobs:
           "$RUNNER_TEMP/ex-langgraph/bin/python" -m pip install -r examples/frameworks/requirements-langgraph.txt
           python -m venv "$RUNNER_TEMP/ex-openai-agents"
           "$RUNNER_TEMP/ex-openai-agents/bin/python" -m pip install -r examples/frameworks/requirements-openai-agents.txt
+          python -m venv "$RUNNER_TEMP/ex-adk"
+          "$RUNNER_TEMP/ex-adk/bin/python" -m pip install -r examples/frameworks/requirements-adk.txt
       - name: Naive FAIL and stable key PASS, per framework
         env:
           CRASHTEST_EXAMPLE_PYDANTIC_AI_PYTHON: ${{ runner.temp }}/ex-pydantic-ai/bin/python
           CRASHTEST_EXAMPLE_LANGGRAPH_PYTHON: ${{ runner.temp }}/ex-langgraph/bin/python
           CRASHTEST_EXAMPLE_OPENAI_AGENTS_PYTHON: ${{ runner.temp }}/ex-openai-agents/bin/python
+          CRASHTEST_EXAMPLE_ADK_PYTHON: ${{ runner.temp }}/ex-adk/bin/python
           CRASHTEST_REQUIRE_EXAMPLES: "1"
         run: pytest tests/test_framework_examples.py -v -rs
 

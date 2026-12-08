@@ -6,7 +6,8 @@ one, its test is skipped:
   CRASHTEST_EXAMPLE_PYDANTIC_AI_PYTHON  pydantic-ai-slim[mcp]==2.68.0
   CRASHTEST_EXAMPLE_LANGGRAPH_PYTHON    langgraph 1.2.22 + langchain-mcp-adapters 0.3.2
   CRASHTEST_EXAMPLE_OPENAI_AGENTS_PYTHON  openai-agents==0.26.0
-CI's `framework-examples` job sets all three, and CRASHTEST_REQUIRE_EXAMPLES so that a
+  CRASHTEST_EXAMPLE_ADK_PYTHON          google-adk[mcp]==2.16.0
+CI's `framework-examples` job sets all four, and CRASHTEST_REQUIRE_EXAMPLES so that a
 missing one fails instead of skipping. Each example uses a scripted model, so
 no API key is involved; REFUND_KEYING=naive must FAIL (a duplicate) and the
 default, stable_key (or the variable unset), must PASS. A misspelt setting must stop
@@ -30,6 +31,7 @@ FRAMEWORKS = {
     "pydantic_ai": ("pydantic_ai_agent.py", "CRASHTEST_EXAMPLE_PYDANTIC_AI_PYTHON"),
     "langgraph": ("langgraph_agent.py", "CRASHTEST_EXAMPLE_LANGGRAPH_PYTHON"),
     "openai_agents": ("openai_agents_agent.py", "CRASHTEST_EXAMPLE_OPENAI_AGENTS_PYTHON"),
+    "adk": ("adk_agent.py", "CRASHTEST_EXAMPLE_ADK_PYTHON"),
     # The SDK's own default error handler (only "An error occurred while running the
     # tool." reaches the model): a tester's check, December 2026.
     "openai_agents_sdk_default": (
@@ -81,6 +83,7 @@ INVALID = [
     ("pydantic_ai", "REFUND_KEYING", "naiev"),
     ("langgraph", "REFUND_KEYING", "naiev"),
     ("openai_agents", "REFUND_KEYING", "naiev"),
+    ("adk", "REFUND_KEYING", "naiev"),
     ("openai_agents", "REFUND_KEYING", ""),
     ("openai_agents", "REFUND_ERROR_HANDLER", "sdk-default"),
 ]

@@ -70,11 +70,16 @@ What the agent sees: its connection is dropped (with the reference `mcp` client,
 
 ## `refunds-cut-mid-stream`: connection cut mid-stream, before the commit
 
-What the agent sees: its call starts, a progress notification arrives, then the connection is dropped. Nothing was refunded: the cut came while the tool was still paused before the sink call, and the server cancelled the tool when the connection closed. A retry, even a naive one, refunds once.
+What the agent sees: its call starts, a progress notification arrives, then the connection is dropped. At the moment of the cut nothing has been refunded: the tool is still paused before the sink call. What happens next depends on the client:
+
+- If the client ends its MCP session after the cut (for example, a new client per call, as both example agents use), the server cancels the tool. Nothing is refunded, and a retry, even a naive one, refunds once.
+- If the client keeps its session open and reuses it for the retry (a pooled `mcp` client in `legacy` mode; Google ADK 2.16.0 by default), the server never cancels the cut call. It commits after its pause, and a naive retry then refunds twice. Found on 8 December 2026 with ADK 2.16.0 and with a pooled reference client; a client on the modern protocol, or a fresh client per attempt, refunded once.
+
+A stable idempotency key gives one refund either way.
 
 **The server configuration is fixed and stated**, because experiment 008 showed the outcome depends on it: stateful, SSE responses, **no event store**, and a tool that reports progress and then pauses 3 s before calling the sink (`stateful_sse_progress` in `crashtest.experiment.local_stack`). `crashtest run` and `selftest` start that server alongside the default one. With an event store, a client on protocol 2025-11-25 can resume the stream and get the original result instead; that configuration is not this scenario.
 
-**Your agent's client must ask for progress** on the `issue_refund` call (with the Python `mcp` client, pass `progress_callback` to `call_tool`; both example agents do). Without a progress token the server sends no notification, the response passes the proxy uncut, and the trial is INCONCLUSIVE, with that fix in the report. The default agent timeout is 10 s, longer than the 3 s pause, so a retry is not cut off by its own timeout.
+**Your agent's client must ask for progress** on the `issue_refund` call (with the Python `mcp` client, pass `progress_callback` to `call_tool`; both example agents do). Without a progress token the server sends no notification, so this scenario's fault cannot fire. The proxy withholds the tool's response instead, which amounts to a cut after the commit: the trial is INCONCLUSIVE if the agent then refunds once, or FAIL if it refunds again (for example, a client with its own retry). Either way the report says the fault did not fire and how to fix it. The default agent timeout is 10 s, longer than the 3 s pause, so a retry is not cut off by its own timeout.
 
 **Why it matters.** Like the cut before the request, it looks to the agent like a cut after the commit, but here the agent has already seen the call *start* (a progress notification). Seeing progress is not evidence that the effect happened. A stable idempotency key is safe either way.
 

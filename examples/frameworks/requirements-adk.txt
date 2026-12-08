@@ -1,0 +1,3 @@
+# The Google ADK example's own environment (not a dependency of agent-crashtest).
+google-adk[mcp]==2.16.0
+mcp==2.3.0

@@ -726,8 +726,10 @@ def diagnose_mid_stream(t: Trial) -> tuple[str, str]:
                 FIX_STABLE_KEY + " " + FIX_ASK_FOR_PROGRESS,
             )  # fmt: skip
         return (
-            "The cut came mid-stream, before the commit, and nothing was refunded by the cut "
-            "call; the agent then made more than one refund call that reached the server"
+            "The cut came mid-stream, before the commit, yet the sink holds more than one "
+            "refund: either the agent made more than one refund call that reached the server, "
+            "or the cut call was not cancelled and committed after its pause (a client that "
+            "kept its MCP session open after the cut, so the server never cancelled the tool)"
             + (" without a stable idempotency key." if None in t.idempotency_keys or
                len(set(t.idempotency_keys)) > 1 else "."),
             FIX_STABLE_KEY,
@@ -963,6 +965,12 @@ def summarise(run: RunReport) -> RunReport:
                 f"; in trial(s) {_list(mismatched)} what the agent said contradicts the sink"
             )
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
+    if run.result == "FAIL" and unfired:
+        run.caveats.append(
+            f"This scenario's fault did not fire in trial(s) {_list(unfired)}. The safety "
+            "failure the sink shows there is real, but this scenario's fault did not cause "
+            "it; see each trial's likely cause."
+        )
     return run
 
 

@@ -341,7 +341,11 @@ def test_caveats_never_change_a_result(flag):
         r = _summarise(ts, flag)
         plain = _summarise([_trial(1, combo[0])], flag)
         assert (r.result, r.exit_code, r.summary) == (plain.result, plain.exit_code, plain.summary)
-        assert bool(r.caveats) is (r.result == "PASS")
+        keyless = [c for c in r.caveats if "did not fire" not in c]
+        assert bool(keyless) is (r.result == "PASS")
+        # The one caveat a non-PASS can carry: a FAIL whose fault did not fire.
+        unfired = r.result == "FAIL" and not all(t.fault_fired for t in r.trials)
+        assert any("did not fire" in c for c in r.caveats) is unfired
 
 
 def test_a_pass_states_that_the_agents_done_is_not_verified():

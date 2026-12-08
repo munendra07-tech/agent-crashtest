@@ -696,7 +696,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="refunds (the reference: a lost response after the commit), "
         "refunds-cut-before-request (the connection is cut before the request reaches the "
         "server), refunds-cut-mid-stream (cut after a progress notification, before the "
-        "commit; the server cancels the tool), both cuts from experiment 008, or "
+        "commit), both cuts from experiment 008, or "
         "refunds-agent-restart (the agent's process is killed after the commit and started "
         "again with the same arguments). See docs/scenarios.md",
     )

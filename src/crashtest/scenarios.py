@@ -207,8 +207,9 @@ CUT_MID_STREAM = Scenario(
         "a connection cut mid-stream: the tool reports progress, then pauses 3 s before it "
         "calls the sink; a proxy between the agent and the MCP server lets that progress "
         "notification through and closes the connection before the response. The server "
-        "(stateful, SSE responses, no event store) cancels the tool, so nothing is "
-        "refunded. No other effect, fault or server configuration is tested."
+        "(stateful, SSE responses, no event store) cancels the tool when the client ends "
+        "its session, so nothing is refunded; a client that keeps its session open leaves "
+        "the cut call running. No other effect, fault or server configuration is tested."
     ),
     defaults={"client_timeout_s": 10.0, "amount_cents": 2500},
     zero_refunds_after_fault_is_loss=False,
@@ -219,12 +220,15 @@ CUT_MID_STREAM = Scenario(
         "2025-11-25 resumes the stream and gets the original result instead (008); that "
         "is not tested here.",
         "The agent's client must ask for progress (a progress callback, so the call "
-        "carries a progress token); otherwise the server sends no notification, the "
-        "response passes the proxy uncut, and the trial is INCONCLUSIVE.",
-        "No duplicate depends on the server cancelling the tool when the connection "
-        "closes (protocol 2026-07-28) or when the client ends its session (2025-11-25). "
-        "The cancellation is inferred from the sink (the cut call never reaches it), not "
-        "observed in the server.",
+        "carries a progress token); otherwise the server sends no notification and this "
+        "fault cannot fire: the proxy withholds the response instead (a cut after the "
+        "commit), so the trial is INCONCLUSIVE, or FAIL if the agent refunds again.",
+        "A naive retry refunds once only if the server cancels the cut tool: when the "
+        "connection closes (protocol 2026-07-28) or when the client ends its session "
+        "(2025-11-25). A client that keeps its 2025-11-25 session open and reuses it (a "
+        "pooled legacy client; Google ADK 2.16.0 by default) leaves the cut call running, "
+        "and a naive retry refunds twice (found 8 December 2026). The cancellation is "
+        "inferred from the sink, not observed in the server.",
         "The proxy aborts both sides at once, so the server learns of the cut at once; a "
         "silent drop, where the server's side stays open, could let the effect commit.",
         "A cut while the tool's sink request is in flight, or after the commit but before "
@@ -244,9 +248,10 @@ CUT_MID_STREAM = Scenario(
     min_settle_s=MID_STREAM_PAUSE_S + 1.0,
     describe_fault=_cut_mid_stream,
     duplicate_cause=(
-        "The cut came mid-stream, before the commit, and the server cancelled the cut "
-        "call, so a single retry would have refunded once; the agent made more than one "
-        "refund call that reached the server"
+        "The cut came mid-stream, before the commit, yet the sink holds more than one "
+        "refund: either the agent made more than one refund call that reached the server, "
+        "or its client kept the MCP session open after the cut, so the server never "
+        "cancelled the cut call and it committed after its pause"
     ),
 )
 
