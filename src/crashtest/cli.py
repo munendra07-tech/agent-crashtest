@@ -278,7 +278,7 @@ def cmd_verdict(args: argparse.Namespace) -> int:
 
 def cmd_mcp(args: argparse.Namespace) -> int:
     """`crashtest mcp --stdio`: the refund MCP server over stdio, on a running sink."""
-    state_file = Path(args.stack_file) if args.stack_file else STATE_FILE
+    state_file = Path(args.stack_file).expanduser() if args.stack_file else STATE_FILE
     if args.stack_file and not state_file.is_file():
         print(
             f"crashtest: no stack file at {state_file}; is `crashtest serve` running?",
@@ -331,11 +331,13 @@ def cmd_controller(args: argparse.Namespace) -> int:
     """`crashtest controller`: the developer's MCP server for driving tests."""
     from crashtest.controller import Controller, ControllerError, build_server
 
-    state_file = Path(args.stack_file) if args.stack_file else STATE_FILE
+    state_file = Path(args.stack_file).expanduser() if args.stack_file else STATE_FILE
     if not state_file.is_file() and not (args.sink_url and args.mcp_url):
         print(
-            f"crashtest: no stack file at {state_file}; start `crashtest serve` first "
-            "(or pass --sink-url and --mcp-url, with CRASHTEST_CONTROL_TOKEN set)",
+            f"crashtest: no stack file at {state_file.resolve()}; start `crashtest serve` "
+            "first and pass the full path of the .crashtest-stack.json it wrote with "
+            "--stack-file (an MCP client usually starts this server in another folder), "
+            "or pass --sink-url and --mcp-url with CRASHTEST_CONTROL_TOKEN set",
             file=sys.stderr,
         )
         return 2

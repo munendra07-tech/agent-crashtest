@@ -31,6 +31,12 @@
 
 Without a stack file (or `--sink-url` and `--mcp-url` with `CRASHTEST_CONTROL_TOKEN` set), or without a running sink, it prints an error on stderr and exits 2.
 
+### From the MCP Registry, or any client that launches a command
+
+The controller is listed in the official MCP Registry as `io.github.munendra07-tech/agent-crashtest`, run as `uvx agent-crashtest controller --stack-file=PATH --stdio`. An MCP client starts that command in a folder of its own choosing, not where you ran `crashtest serve`, so the listing asks for `--stack-file`: give the **full path** to the `.crashtest-stack.json` that `crashtest serve` wrote, and start `crashtest serve` before the client starts the controller. A relative path is read from the client's folder; if no stack file is there, the controller stops with exit 2.
+
+Install it only in **your own** client, never in the client or app whose agent you are testing. If the agent under test runs inside the same app (Claude Desktop, an IDE assistant), that agent could call `arm_fault` and `get_run_status`, which defeats the test. Use a different client for the controller, for example the MCP Inspector, a second IDE, or the HTTP mode from a terminal.
+
 ## The tools
 
 | Tool | What it does |

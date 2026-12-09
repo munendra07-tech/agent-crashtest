@@ -273,3 +273,39 @@ def test_same_verdict_over_stdio_and_http(stack, monkeypatch, mode, result, verd
         for t, r in runs.items()
     }
     assert facts["http"] == facts["stdio"]
+
+
+# --- The bundled PostgreSQL requires a password (audit, 9 December 2026). pgserver
+# creates it with trust authentication, so before this an agent on the same machine
+# could connect with no password and delete a duplicate refund.
+
+
+def test_the_bundled_database_refuses_a_connection_without_the_password(stack):
+    import psycopg
+
+    from crashtest.experiment.local_stack import _with_password
+
+    parts = urlsplit(stack.database_url)
+    if not stack.database_url or not parts.password:
+        pytest.skip("not the bundled PostgreSQL started by this test session")
+    bare = _with_password(stack.database_url, "")
+    with pytest.raises(psycopg.OperationalError):
+        psycopg.connect(bare, connect_timeout=5).close()
+    wrong = _with_password(stack.database_url, "not-the-password")
+    with pytest.raises(psycopg.OperationalError):
+        psycopg.connect(wrong, connect_timeout=5).close()
+    with psycopg.connect(stack.database_url, connect_timeout=5) as conn:
+        assert conn.execute("SELECT 1").fetchone() == (1,)
+
+
+def test_the_password_goes_into_pgservers_uri():
+    from crashtest.experiment.local_stack import _with_password
+
+    assert (
+        _with_password("postgresql://postgres:@127.0.0.1:5433/postgres", "a/b c")
+        == "postgresql://postgres:a%2Fb%20c@127.0.0.1:5433/postgres"
+    )
+    assert (
+        _with_password("postgresql://postgres:@/postgres?host=/tmp/x", "pw")
+        == "postgresql://postgres:pw@/postgres?host=/tmp/x"
+    )

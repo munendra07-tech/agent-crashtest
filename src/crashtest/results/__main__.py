@@ -26,9 +26,12 @@ def _database(args: argparse.Namespace):
     if args.local:
         import pgserver
 
-        pg = pgserver.get_server(str((REPO / ".pgdata").resolve()), cleanup_mode="stop")
+        from crashtest.experiment.local_stack import secure_postgres
+
+        pgdata = (REPO / ".pgdata").resolve()
+        pg = pgserver.get_server(str(pgdata), cleanup_mode="stop")
         try:
-            yield pg.get_uri()
+            yield secure_postgres(pg, pgdata)
         finally:
             pg.cleanup()
     else:

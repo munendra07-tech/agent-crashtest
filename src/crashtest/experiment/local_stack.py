@@ -235,6 +235,110 @@ def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None =
     )
 
 
+# pgserver creates its data directory with trust authentication: any process that
+# reaches the server (TCP on 127.0.0.1 on Windows, a Unix socket elsewhere) could
+# connect as the superuser with no password, and so change the refunds the verdict
+# is read from (audit, 9 December 2026). On first start crashtest creates a random
+# password, kept in this file in the data directory (this user only, where the OS
+# allows); on every start it applies that password and requires it for every
+# connection.
+PASSWORD_FILE = "crashtest-password"
+PG_HBA = (
+    "# Written by agent-crashtest: every connection needs the password in "
+    f"{PASSWORD_FILE}.\n"
+    "local all all scram-sha-256\n"
+    "host all all 127.0.0.1/32 scram-sha-256\n"
+    "host all all ::1/128 scram-sha-256\n"
+)
+
+
+def _with_password(uri: str, password: str) -> str:
+    """pgserver's URI (`postgresql://user:@...`) with the password filled in."""
+    from urllib.parse import quote
+
+    scheme, rest = uri.split("://", 1)
+    userinfo, sep, tail = rest.partition("@")
+    if not sep:
+        raise RuntimeError("unexpected PostgreSQL URI from pgserver (no user part)")
+    user = userinfo.split(":", 1)[0]
+    return f"{scheme}://{user}:{quote(password, safe='')}@{tail}"
+
+
+def _read_or_create_password(pgdata_path: Path) -> str:
+    import secrets
+
+    path = pgdata_path / PASSWORD_FILE
+    if path.is_file():
+        password = path.read_text(encoding="utf-8").strip()
+        if password:
+            return password
+    # Write a private temp file, then link it into place: the link fails if another
+    # crashtest created the file meanwhile, and then that one's password is used.
+    # The file is never seen half-written.
+    password = secrets.token_urlsafe(24)
+    tmp = pgdata_path / f"{PASSWORD_FILE}.{os.getpid()}.{secrets.token_hex(4)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(password)
+    try:
+        if path.is_file() and not path.read_text(encoding="utf-8").strip():
+            os.replace(tmp, path)  # an empty file (an interrupted older write)
+            return password
+        os.link(tmp, path)
+    except FileExistsError:
+        return path.read_text(encoding="utf-8").strip()
+    finally:
+        tmp.unlink(missing_ok=True)
+    return password
+
+
+def secure_postgres(pg, pgdata_path: Path, check_timeout_s: float = 10.0) -> str:
+    """Require a password for the bundled PostgreSQL; return the URL that carries it.
+
+    Sets the role's password, writes a pg_hba.conf that accepts only password
+    (scram-sha-256) connections, reloads, and then checks that a connection without
+    the password is refused. Runs on every start, so a data directory made by an
+    earlier version is converted too.
+    """
+    import psycopg
+
+    bare = pg.get_uri()
+    password = _read_or_create_password(pgdata_path)
+    url = _with_password(bare, password)
+    try:
+        with psycopg.connect(url, autocommit=True, connect_timeout=10) as conn:
+            conn.execute("SET password_encryption = 'scram-sha-256'")
+            user = conn.execute("SELECT current_user").fetchone()[0]  # type: ignore[index]
+            # ALTER ROLE takes no bind parameters; the password is URL-safe base64.
+            conn.execute(f"ALTER ROLE \"{user}\" PASSWORD '{password}'")  # noqa: S608
+            hba = pgdata_path / "pg_hba.conf"
+            if not hba.is_file() or hba.read_text(encoding="utf-8") != PG_HBA:
+                hba.write_text(PG_HBA, encoding="utf-8")
+            # Always: a server left running by a crashtest that was killed between
+            # the write and the reload still has the old rules loaded.
+            conn.execute("SELECT pg_reload_conf()")
+    except psycopg.OperationalError as exc:
+        raise RuntimeError(
+            f"cannot connect to the bundled PostgreSQL in {pgdata_path} with the password "
+            f"in {pgdata_path / PASSWORD_FILE} ({type(exc).__name__}). If that file was "
+            f"deleted or changed, stop crashtest and delete {pgdata_path}; it holds only "
+            "test data, and crashtest creates it again"
+        ) from exc
+    deadline = time.monotonic() + check_timeout_s
+    while True:
+        try:
+            psycopg.connect(bare, connect_timeout=5).close()
+        except psycopg.OperationalError:
+            return url  # refused without the password, as intended
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"the bundled PostgreSQL in {pgdata_path} still accepts connections "
+                "without a password after its pg_hba.conf was replaced; refusing to run "
+                "a test whose refunds the agent could change"
+            )
+        time.sleep(0.2)
+
+
 # The sink's own tables (crashtest/sink/schema.sql). An external database must hold
 # nothing else, so a test refund can never land in a real `refunds` table.
 SINK_TABLES = frozenset({"refunds", "request_log", "faults"})
@@ -357,7 +461,7 @@ def local_stack(
         pgdata_path = Path(pgdata or os.environ.get("CRASHTEST_PGDATA", ".pgdata")).resolve()
         pgdata_path.mkdir(parents=True, exist_ok=True)
         pg = _start_postgres(pgserver, pgdata_path)
-        database_url = pg.get_uri()
+        database_url = secure_postgres(pg, pgdata_path)
 
     sink_port = sink_port or _free_port()
     sink_url = f"http://127.0.0.1:{sink_port}"

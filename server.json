@@ -19,6 +19,14 @@
       },
       "packageArguments": [
         { "type": "positional", "value": "controller" },
+        {
+          "type": "named",
+          "name": "--stack-file",
+          "description": "Full path to the .crashtest-stack.json that `crashtest serve` wrote. Install this in your own client, never in the agent under test.",
+          "format": "filepath",
+          "isRequired": true,
+          "placeholder": "/path/to/your/project/.crashtest-stack.json"
+        },
         { "type": "positional", "value": "--stdio" }
       ]
     }
