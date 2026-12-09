@@ -45,7 +45,7 @@ Or install it locally. You need Python 3.12 or later, and no Docker. Install fro
 pip install "agent-crashtest[local]"
 ```
 
-Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.6.3"`.
+Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.6.4"`.
 
 **Install it in its own environment**, not in your agent's project: agent-crashtest needs `mcp` 2.x, and pip will upgrade (or downgrade) packages that your project pins, which can break it. A fresh virtual environment (`python -m venv .venv-crashtest`), or `pipx install "agent-crashtest[local]"`, keeps them apart. Your agent still runs with its own Python and packages: pass `--python path/to/your/project/venv/bin/python` to `crashtest run`. If pip already changed your project's environment, reinstall your project's own requirements there (for example `pip install -r requirements.txt`).
 
@@ -183,7 +183,7 @@ The sink plays the outside world: each row in its `refunds` table is a refund th
 ## In CI: the GitHub Action
 
 ```yaml
-- uses: munendra07-tech/agent-crashtest@v0.6.3
+- uses: munendra07-tech/agent-crashtest@v0.6.4
   with:
     agent: path/to/my_agent.py   # or naive, stable_key
     scenario: every              # all four scenarios; all = the first two; default refunds

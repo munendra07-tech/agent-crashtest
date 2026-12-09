@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.4 (prepared, not released): a password on the bundled database, secrets kept out of reports, Codespaces, and a Google ADK example
+## 0.6.4 (9 December 2026): a password on the bundled database, secrets kept out of reports, Codespaces, and a Google ADK example
 
 No verdict, checker or contract change. Every existing command behaves as before, apart from clearer report text and a password on the bundled database. Upgrade with `pip install -U "agent-crashtest[local]"`.
 
