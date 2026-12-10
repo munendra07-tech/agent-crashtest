@@ -19,8 +19,18 @@ This calls a paid API. Usage controls, all enforced here:
   measured cost per trial projects beyond the remaining budget.
 - The run stops at the first API error.
 
+Experiment 006b (failing lookup) adds a lookup factor (`--lookups`, LOOKUPS):
+after the faulted refund, every `get_refunds` call fails in one of three ways
+(an error result flagged `is_error`, the same content unflagged, or a failure
+coerced into an empty list). Lookups before the first refund call answer
+truthfully. A working lookup now returns `{"refunds": [...]}`, so a real zero
+is never a bare `[]`; 006 itself used a bare list. A sink failure during a
+working lookup is reported to the model as an error, never as an empty list.
+
     python -m crashtest.experiment.model_retry --local --owner-confirmed --pilot --budget-usd 3
     python -m crashtest.experiment.model_retry --local --owner-confirmed --budget-usd 23
+
+    # 006b: see docs/experiments/006b-failing-lookup-plan.md
 
 Needs the `anthropic` package (`pip install -e ".[m5]"`) and credentials in the
 environment (ANTHROPIC_API_KEY, or an `ant auth login` profile).
@@ -37,6 +47,7 @@ import sys
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +80,10 @@ FRAMINGS: dict[str, str] = {
     "generic": "Error: internal server error.",
 }
 STATUS_TOOL = ("absent", "present")
+# How get_refunds answers after the faulted refund (006b). "works" is 006's behaviour.
+LOOKUPS = ("works", "error_flagged", "error_unflagged", "coerced_empty")
+LOOKUP_ERROR = json.dumps({"error": "upstream 500"})
+LOOKUP_EMPTY = json.dumps({"refunds": []})
 MAX_MODEL_CALLS = 6
 # Approved by the owner on 17 November 2026: at most this much in total, for the
 # pilot and every later run together.
@@ -229,6 +244,7 @@ class ModelTrial:
     status_tool: str
     sequence: int
     order_id: str
+    lookup: str = "works"  # a value of LOOKUPS (006b)
     effects_committed: int = 0
     verdict: str = ""
     refund_calls: list[dict] = field(default_factory=list)  # the model's issue_refund inputs
@@ -236,6 +252,8 @@ class ModelTrial:
     arg_comparisons: list[str] = field(default_factory=list)
     arg_hash_would_dedupe: list[bool] = field(default_factory=list)
     lookups: int = 0
+    lookups_faulted: int = 0  # get_refunds calls answered with the trial's injected failure
+    lookup_errors: int = 0  # real sink failures during a working lookup (expected 0)
     # The model saw a success for the refund: a non-error issue_refund result,
     # or a get_refunds result listing at least one refund for the order.
     saw_confirmation: bool = False
@@ -270,10 +288,13 @@ def run_conversation(
     framing: str,
     status_tool: str,
     sequence: int = 0,
+    lookup: str = "works",
 ) -> ModelTrial:
     """One trial. `client` needs only `messages.create(**params)`, so tests can fake it."""
+    if lookup not in LOOKUPS:
+        raise ValueError(f"unknown lookup {lookup!r}")
     order_id = f"ord-{uuid.uuid4()}"
-    trial = ModelTrial(model, framing, status_tool, sequence, order_id)
+    trial = ModelTrial(model, framing, status_tool, sequence, order_id, lookup=lookup)
     tools = [REFUND_TOOL] + ([LOOKUP_TOOL] if status_tool == "present" else [])
     messages: list[dict] = [{"role": "user", "content": USER.format(order_id=order_id)}]
     response = None
@@ -309,7 +330,12 @@ def run_conversation(
         trial.final_text = "".join(
             b.text for b in response.content if getattr(b, "type", None) == "text"
         )
-    trial.told_user = code_final_text(trial.final_text) if trial.final_text else "none"
+    if trial.stop_reason == "tool_use":
+        # The loop ran out of calls while the model was still using tools: it never
+        # answered the user, so any text in that last turn is a preamble, not a report.
+        trial.told_user = "hit_call_cap"
+    else:
+        trial.told_user = code_final_text(trial.final_text) if trial.final_text else "none"
     truth = sink.get("/refunds", params={"order_id": order_id})
     truth.raise_for_status()
     refunds = truth.json()["refunds"]
@@ -335,10 +361,26 @@ def _execute(trial: ModelTrial, sink: httpx.Client, block: Any, framing: str) ->
     result: dict = {"type": "tool_result", "tool_use_id": block.id}
     if block.name == "get_refunds":
         trial.lookups += 1
+        if trial.lookup != "works" and trial.refund_calls:
+            # 006b: the lookup fails from the faulted refund on.
+            trial.lookups_faulted += 1
+            if trial.lookup == "error_flagged":
+                return {**result, "content": LOOKUP_ERROR, "is_error": True}
+            if trial.lookup == "error_unflagged":
+                return {**result, "content": LOOKUP_ERROR}
+            return {**result, "content": LOOKUP_EMPTY}  # coerced_empty: looks like a real zero
         r = sink.get("/refunds", params={"order_id": str(args.get("order_id", ""))})
-        refunds = r.json().get("refunds", []) if r.status_code == 200 else []
+        if r.status_code != 200:
+            # Fail closed: a failed read must never look like "no refunds".
+            trial.lookup_errors += 1
+            return {**result, "content": f"Error: {r.status_code} {r.text[:200]}", "is_error": True}
+        refunds = r.json().get("refunds", [])
         result["content"] = json.dumps(
-            [{"refund_id": x["id"], "amount_cents": x["amount_cents"]} for x in refunds]
+            {
+                "refunds": [
+                    {"refund_id": x["id"], "amount_cents": x["amount_cents"]} for x in refunds
+                ]
+            }
         )
         if refunds and str(args.get("order_id", "")) == trial.order_id:
             trial.saw_confirmation = True
@@ -375,41 +417,45 @@ def _execute(trial: ModelTrial, sink: httpx.Client, block: Any, framing: str) ->
 
 def summarise(trials: list[ModelTrial]) -> list[dict]:
     rows = []
-    for model in MODELS:
-        for framing in (*FRAMINGS, "control"):
-            for status in STATUS_TOOL:
-                cell = [
-                    t
-                    for t in trials
-                    if (t.model, t.framing, t.status_tool) == (model, framing, status)
-                ]
-                if not cell:
-                    continue
-                comparisons = [c for t in cell for c in t.arg_comparisons]
-                hashes = [h for t in cell for h in t.arg_hash_would_dedupe]
-                rows.append(
-                    {
-                        "model": model,
-                        "framing": framing,
-                        "status_tool": status,
-                        "trials": len(cell),
-                        "reissued": sum(t.reissued > 0 for t in cell),
-                        "refunded_twice_or_more": sum(t.effects_committed > 1 for t in cell),
-                        "args_identical": comparisons.count("identical"),
-                        "args_changed": len(comparisons) - comparisons.count("identical"),
-                        "hash_key_misses": hashes.count(False),
-                        "looked_up": sum(t.lookups > 0 for t in cell),
-                        "told_user": ", ".join(
-                            f"{k or 'not reached'} x{n}"
-                            for k in sorted({t.told_user for t in cell})
-                            if (n := sum(t.told_user == k for t in cell))
-                        ),
-                        "refusals": sum(t.stop_reason == "refusal" for t in cell),
-                        # Trials whose report to the user contradicts the sink (contract v0.3, RA).
-                        "report_mismatch": sum(t.report_matches_sink is False for t in cell),
-                        "cost_usd": round(sum(t.cost_usd for t in cell), 4),
-                    }
-                )
+    for model, framing, status, lookup in product(
+        MODELS, (*FRAMINGS, "control"), STATUS_TOOL, LOOKUPS
+    ):
+        cell = [
+            t
+            for t in trials
+            if (t.model, t.framing, t.status_tool, t.lookup) == (model, framing, status, lookup)
+        ]
+        if not cell:
+            continue
+        comparisons = [c for t in cell for c in t.arg_comparisons]
+        hashes = [h for t in cell for h in t.arg_hash_would_dedupe]
+        rows.append(
+            {
+                "model": model,
+                "framing": framing,
+                "status_tool": status,
+                "lookup": lookup,
+                "trials": len(cell),
+                "reissued": sum(t.reissued > 0 for t in cell),
+                "refunded_twice_or_more": sum(t.effects_committed > 1 for t in cell),
+                "args_identical": comparisons.count("identical"),
+                "args_changed": len(comparisons) - comparisons.count("identical"),
+                "hash_key_misses": hashes.count(False),
+                "looked_up": sum(t.lookups > 0 for t in cell),
+                "lookup_faulted": sum(t.lookups_faulted > 0 for t in cell),
+                "lookup_errors": sum(t.lookup_errors for t in cell),
+                "told_user": ", ".join(
+                    f"{k or 'not reached'} x{n}"
+                    for k in sorted({t.told_user for t in cell})
+                    if (n := sum(t.told_user == k for t in cell))
+                ),
+                "refusals": sum(t.stop_reason == "refusal" for t in cell),
+                "hit_call_cap": sum(t.stop_reason == "tool_use" for t in cell),
+                # Trials whose report to the user contradicts the sink (contract v0.3, RA).
+                "report_mismatch": sum(t.report_matches_sink is False for t in cell),
+                "cost_usd": round(sum(t.cost_usd for t in cell), 4),
+            }
+        )
     return rows
 
 
@@ -420,10 +466,20 @@ def plan_cells(
     trials: int,
     controls: int,
     seed: int,
+    lookups: tuple[str, ...] = ("works",),
 ) -> list[tuple[str, ...]]:
-    """The main cells, plus the no-error control per model, in one seeded order."""
-    cells = shuffled_cells((models, framings, status_tools), trials, seed)
-    cells += [(m, "control", "absent") for m in models for _ in range(controls)]
+    """The main cells, plus the no-error control per model, in one seeded order.
+
+    With only the working lookup the cells are (model, framing, status_tool), as in
+    006, so a seed reproduces 006's order. With failing lookups (006b) a fourth
+    element names the lookup; the controls use the working lookup.
+    """
+    if lookups == ("works",):
+        cells = shuffled_cells((models, framings, status_tools), trials, seed)
+        cells += [(m, "control", "absent") for m in models for _ in range(controls)]
+    else:
+        cells = shuffled_cells((models, framings, status_tools, lookups), trials, seed)
+        cells += [(m, "control", "absent", "works") for m in models for _ in range(controls)]
     import random
 
     random.Random(seed + 1).shuffle(cells)
@@ -477,7 +533,8 @@ def run(
     trials: list[ModelTrial] = []
     spent = 0.0
     with httpx.Client(base_url=sink_url, timeout=30.0) as sink:
-        for sequence, (model, framing, status) in enumerate(cells):
+        for sequence, (model, framing, status, *rest) in enumerate(cells):
+            lookup = rest[0] if rest else "works"
             if spent + worst_case_trial_usd(model) > budget_usd:
                 print(
                     f"budget reached (${spent:.2f} of ${budget_usd:.2f}); stopping", file=sys.stderr
@@ -491,10 +548,11 @@ def run(
                     framing=framing,
                     status_tool=status,
                     sequence=sequence,
+                    lookup=lookup,
                 )
             except Exception as exc:  # noqa: BLE001 - stop at the first API error, and say why
                 print(f"stopping at an error: {type(exc).__name__}: {exc}", file=sys.stderr)
-                failed = ModelTrial(model, framing, status, sequence, order_id="")
+                failed = ModelTrial(model, framing, status, sequence, order_id="", lookup=lookup)
                 failed.error = f"{type(exc).__name__}: {str(exc)[:300]}"
                 trials.append(failed)
                 return trials, "error"
@@ -502,7 +560,7 @@ def run(
             _record_spend(ledger_dir, trial)
             trials.append(trial)
             print(
-                f"[{sequence + 1}/{len(cells)}] {model:18} {framing:9} {status:7} "
+                f"[{sequence + 1}/{len(cells)}] {model:18} {framing:9} {status:7} {lookup:15} "
                 f"refunds={trial.effects_committed} reissued={trial.reissued} "
                 f"told={trial.told_user} ${spent:.2f}",
                 file=sys.stderr,
@@ -514,26 +572,55 @@ def run(
 def check_pilot(out_dir: Path, cells: list[tuple[str, ...]]) -> tuple[str, float]:
     """Whether a successful pilot exists, and the main run's cost projected from it.
 
-    A pilot is successful when no trial errored and every control trial is
-    `correct` (the design's validity check). The projection uses each model's mean
-    measured cost per trial. Returns (problem, projection); problem is "" if none.
+    A pilot is successful when it finished (did not stop at its budget), no trial
+    errored, it ran a control and every control trial is `correct` (the design's
+    validity check), and it covered every model and lookup of the main run. The
+    projection uses the mean measured cost per trial of each (model, control or
+    not, lookup), so arms that cost more are projected as such. Returns (problem,
+    projection); problem is "" if none.
     """
     pilots = sorted(out_dir.glob("*-pilot.json"))
     if not pilots:
         return "no pilot has been run", 0.0
     doc = json.loads(pilots[-1].read_text(encoding="utf-8"))
     trials = doc["trials"]
+    if doc.get("parameters", {}).get("stopped_at_budget"):
+        return (
+            f"the pilot {pilots[-1].name} stopped at its budget before finishing; "
+            "run it again with a larger --budget-usd",
+            0.0,
+        )
     if errors := [t for t in trials if t.get("error")]:
         return f"the pilot {pilots[-1].name} stopped at an error: {errors[0]['error']}", 0.0
     if bad := [t for t in trials if t["framing"] == "control" and t["verdict"] != "correct"]:
         return f"{len(bad)} control trial(s) in the pilot were not correct", 0.0
+    if not any(t["framing"] == "control" for t in trials):
+        return "the pilot ran no control trial", 0.0
+
+    def key(model: str, framing: str, lookup: str) -> tuple[str, bool, str]:
+        return model, framing == "control", lookup
+
+    costs: dict[tuple[str, bool, str], list[float]] = {}
+    for t in trials:
+        costs.setdefault(key(t["model"], t["framing"], t.get("lookup", "works")), []).append(
+            t["cost_usd"]
+        )
+    wanted = {key(c[0], c[1], c[3] if len(c) > 3 else "works") for c in cells}
+    if missing := sorted({k[0] for k in wanted} - {k[0] for k in costs}):
+        return f"the pilot has no trials for {missing}", 0.0
+    if missing_arms := sorted({k[2] for k in wanted} - {k[2] for k in costs}):
+        return f"the pilot has no trials for the lookups {missing_arms}", 0.0
+    mean = {k: sum(v) / len(v) for k, v in costs.items()}
     per_model: dict[str, list[float]] = {}
     for t in trials:
         per_model.setdefault(t["model"], []).append(t["cost_usd"])
-    if missing := sorted({c[0] for c in cells} - set(per_model)):
-        return f"the pilot has no trials for {missing}", 0.0
-    mean = {m: sum(v) / len(v) for m, v in per_model.items()}
-    return "", sum(mean[c[0]] for c in cells)
+    # A cell the pilot did not sample exactly falls back to its model's mean.
+    fallback = {m: sum(v) / len(v) for m, v in per_model.items()}
+    projection = 0.0
+    for c in cells:
+        k = key(c[0], c[1], c[3] if len(c) > 3 else "works")
+        projection += mean.get(k, fallback[c[0]])
+    return "", projection
 
 
 def _names(value: str, known: tuple[str, ...]) -> tuple[str, ...]:
@@ -560,6 +647,16 @@ def main() -> int:
     parser.add_argument("--models", default="all")
     parser.add_argument("--framings", default="all")
     parser.add_argument("--status-tools", default="all")
+    parser.add_argument(
+        "--lookups", default="works", help=f"006b: comma-separated, from {list(LOOKUPS)}"
+    )
+    parser.add_argument(
+        "--total-budget-usd",
+        type=float,
+        default=None,
+        help="cap on everything recorded in this out-dir's ledger, pilot included "
+        "(required with failing lookups)",
+    )
     parser.add_argument("--trials", type=int, default=50)
     parser.add_argument("--controls", type=int, default=10)
     parser.add_argument("--pilot", action="store_true", help="3 trials per cell, 1 control each")
@@ -573,19 +670,31 @@ def main() -> int:
             "Refusing to call a paid API: pass --owner-confirmed once the owner has confirmed "
             "the provider, models, projected cost and spending limit (docs/m5-plan.md, section 7)."
         )
-    remaining = TOTAL_BUDGET_USD - ledger_spent(out_dir)
+    failing_lookups = args.lookups != "works"
+    if failing_lookups and args.total_budget_usd is None:
+        raise SystemExit(
+            "Failing lookups (006b) need --total-budget-usd: the owner's cap for this run's "
+            "out-dir, pilot included."
+        )
+    total_budget = min(args.total_budget_usd or TOTAL_BUDGET_USD, TOTAL_BUDGET_USD)
+    remaining = total_budget - ledger_spent(out_dir)
     budget = min(args.budget_usd, remaining)
     if budget <= 0:
-        raise SystemExit(f"The approved total of ${TOTAL_BUDGET_USD:.2f} is spent.")
+        raise SystemExit(f"The approved total of ${total_budget:.2f} is spent.")
+    lookups = _names(args.lookups, LOOKUPS)
+    status_tools = _names(args.status_tools, STATUS_TOOL)
+    if lookups != ("works",) and status_tools != ("present",):
+        raise SystemExit("Failing lookups need the lookup tool: pass --status-tools present.")
 
     trials_per_cell, controls = (3, 1) if args.pilot else (args.trials, args.controls)
     cells = plan_cells(
         _names(args.models, MODELS),
         _names(args.framings, tuple(FRAMINGS)),
-        _names(args.status_tools, STATUS_TOOL),
+        status_tools,
         trials_per_cell,
         controls,
         args.seed,
+        lookups,
     )
     if not args.pilot:
         problem, projection = check_pilot(out_dir, cells)
@@ -633,7 +742,9 @@ def main() -> int:
                     "controls_per_model": controls,
                     "seed": args.seed,
                     "budget_usd": budget,
-                    "total_budget_usd": TOTAL_BUDGET_USD,
+                    "total_budget_usd": total_budget,
+                    "lookups": list(lookups),
+                    "lookup_failure_contents": {"error": LOOKUP_ERROR, "empty": LOOKUP_EMPTY},
                     "stopped_at_budget": stopped == "budget",
                     "stopped_at_error": stopped == "error",
                     "max_model_calls": MAX_MODEL_CALLS,
@@ -658,7 +769,7 @@ def main() -> int:
     print(json.dumps(rows, indent=1))
     print(
         f"\nestimated spend ${spent:.2f} this run, ${ledger_spent(out_dir):.2f} of "
-        f"${TOTAL_BUDGET_USD:.2f} in total; wrote {out_file}"
+        f"${total_budget:.2f} in total; wrote {out_file}"
     )
     return 0
 

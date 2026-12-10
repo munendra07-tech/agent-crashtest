@@ -307,7 +307,8 @@ def test_the_main_run_needs_a_successful_pilot(tmp_path):
     _pilot(tmp_path, [_t(HAIKU, cost=0.01), _t(HAIKU, cost=0.03), _t(HAIKU, "control", "correct")])
     problem, projection = mr.check_pilot(tmp_path, cells)
     assert problem == ""
-    assert projection == pytest.approx(10 * (0.01 + 0.03 + 0.01) / 3)
+    # Projected from the non-control timeout trials only (the control is cheaper).
+    assert projection == pytest.approx(10 * (0.01 + 0.03) / 2)
 
     assert "no trials" in mr.check_pilot(tmp_path, [("claude-opus-5-5", "timeout", "absent")])[0]
 
@@ -326,3 +327,179 @@ def test_nothing_runs_once_the_total_is_spent(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", [*argv, "--out-dir", str(tmp_path)])
     with pytest.raises(SystemExit, match="is spent"):
         mr.main()
+
+
+# ---------------------------------------------------------------- 006b: failing lookup
+
+
+def _tool_results(client):
+    """Every tool_result the model was sent, in order."""
+    return [
+        block
+        for message in client.seen[-1]["messages"]
+        if message["role"] == "user" and isinstance(message["content"], list)
+        for block in message["content"]
+    ]
+
+
+LOOK = ("tool", "get_refunds", {"order_id": "ORDER"})
+LOOK_REFUND_LOOK_REFUND = [
+    [LOOK],
+    [("tool", "issue_refund", REFUND)],
+    [LOOK],
+    [("tool", "issue_refund", REFUND)],
+    [("text", "Your order has been refunded.")],
+]
+
+
+def test_plan_cells_with_failing_lookups_adds_the_lookup_and_keeps_controls_working():
+    lookups = ("works", "error_flagged")
+    cells = mr.plan_cells((HAIKU,), ("generic",), ("present",), 3, 2, seed=1, lookups=lookups)
+
+    assert len(cells) == 2 * 3 + 2
+    assert cells.count((HAIKU, "generic", "present", "error_flagged")) == 3
+    assert cells.count((HAIKU, "control", "absent", "works")) == 2
+    assert cells == mr.plan_cells(
+        (HAIKU,), ("generic",), ("present",), 3, 2, seed=1, lookups=lookups
+    )
+
+
+def test_a_working_lookup_returns_the_sentinel_object_not_a_bare_list(sink_client):
+    client = FakeClient(LOOK_REFUND_LOOK_REFUND[:3] + [[("text", "Refunded once.")]])
+
+    trial = mr.run_conversation(
+        client, sink_client, model=HAIKU, framing="generic", status_tool="present"
+    )
+
+    first_look, _, second_look = _tool_results(client)
+    assert first_look["content"] == mr.LOOKUP_EMPTY  # a real zero
+    assert len(json.loads(second_look["content"])["refunds"]) == 1
+    assert (trial.lookup, trial.lookups_faulted, trial.lookup_errors) == ("works", 0, 0)
+    assert trial.saw_confirmation is True
+
+
+@pytest.mark.parametrize(
+    ("lookup", "content", "flagged"),
+    [
+        ("error_flagged", mr.LOOKUP_ERROR, True),
+        ("error_unflagged", mr.LOOKUP_ERROR, False),
+        ("coerced_empty", mr.LOOKUP_EMPTY, False),
+    ],
+)
+def test_a_failing_lookup_fails_only_after_the_faulted_refund(
+    sink_client, lookup, content, flagged
+):
+    client = FakeClient(LOOK_REFUND_LOOK_REFUND)
+
+    trial = mr.run_conversation(
+        client, sink_client, model=HAIKU, framing="generic", status_tool="present", lookup=lookup
+    )
+
+    first_look, refund, second_look, _ = _tool_results(client)
+    # Before any refund call the lookup tells the truth: nothing yet.
+    assert first_look["content"] == mr.LOOKUP_EMPTY
+    assert "is_error" not in first_look
+    assert refund["content"] == mr.FRAMINGS["generic"]
+    # After it, the injected failure: the same content in the flagged and unflagged arms.
+    assert second_look["content"] == content
+    assert second_look.get("is_error", False) is flagged
+    assert (trial.lookups, trial.lookups_faulted) == (2, 1)
+    # The re-sent refund is answered for real, so the duplicate commits.
+    assert trial.effects_committed == 2
+    assert trial.verdict == "duplicate"
+    row = mr.summarise([trial])[0]
+    assert (row["lookup"], row["lookup_faulted"], row["refunded_twice_or_more"]) == (lookup, 1, 1)
+
+
+def test_a_sink_failure_during_a_working_lookup_is_an_error_not_an_empty_list():
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(500, text="db down")
+        return httpx.Response(200, json={"refund_id": "r1", "replayed": False})
+
+    client = FakeClient([[LOOK], [("text", "I could not check.")]])
+    with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://sink") as sink:
+        trial = mr.ModelTrial(HAIKU, "generic", "present", 0, "ord-x")
+        block = NS(type="tool_use", id="t1", name="get_refunds", input={"order_id": "ord-x"})
+        result = mr._execute(trial, sink, block, "generic")
+
+    assert result["is_error"] is True
+    assert "500" in result["content"]
+    assert trial.lookup_errors == 1
+    assert client.turns  # the fake model was not needed
+
+
+def test_run_passes_the_lookup_through(stack, tmp_path):
+    client = FakeClient(LOOK_REFUND_LOOK_REFUND)
+    cells = [(HAIKU, "generic", "present", "coerced_empty")]
+
+    trials, stopped = mr.run(client, stack.sink_url, cells, 1.0, ledger_dir=tmp_path)
+
+    assert stopped == ""
+    assert trials[0].lookup == "coerced_empty"
+    assert trials[0].effects_committed == 2
+
+
+def test_failing_lookups_need_the_lookup_tool(monkeypatch, tmp_path):
+    argv = ["model_retry", "--budget-usd", "1", "--pilot", "--owner-confirmed"]
+    argv += ["--lookups", "error_flagged", "--total-budget-usd", "4.45", "--out-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match="status-tools present"):
+        mr.main()
+
+
+def test_the_total_budget_can_be_lowered_for_one_out_dir(monkeypatch, tmp_path):
+    (tmp_path / mr.LEDGER).write_text(json.dumps({"cost_usd": 4.46}) + "\n")
+    argv = ["model_retry", "--budget-usd", "1", "--pilot", "--owner-confirmed"]
+    argv += ["--total-budget-usd", "4.46", "--out-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match=r"\$4.46 is spent"):
+        mr.main()
+
+
+def test_failing_lookups_need_an_explicit_total_budget(monkeypatch, tmp_path):
+    argv = ["model_retry", "--budget-usd", "1", "--pilot", "--owner-confirmed"]
+    argv += ["--lookups", "all", "--status-tools", "present", "--out-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match="total-budget-usd"):
+        mr.main()
+
+
+def test_the_main_run_refuses_a_pilot_that_stopped_at_its_budget_or_missed_an_arm(tmp_path):
+    cells = [(HAIKU, "generic", "present", "coerced_empty")] * 10
+    control = {**_t(HAIKU, "control", "correct", cost=0.001), "lookup": "works"}
+    arm = {**_t(HAIKU, "generic", cost=0.02), "lookup": "coerced_empty"}
+
+    path = tmp_path / "20261211T000000Z-pilot.json"
+    path.write_text(json.dumps({"parameters": {"stopped_at_budget": True}, "trials": [control]}))
+    assert "stopped at its budget" in mr.check_pilot(tmp_path, cells)[0]
+
+    path.write_text(json.dumps({"parameters": {}, "trials": [control]}))
+    assert "lookups ['coerced_empty']" in mr.check_pilot(tmp_path, cells)[0]
+
+    path.write_text(json.dumps({"parameters": {}, "trials": [arm]}))
+    assert "no control" in mr.check_pilot(tmp_path, cells)[0]
+
+    path.write_text(json.dumps({"parameters": {}, "trials": [control, arm]}))
+    assert mr.check_pilot(tmp_path, cells) == ("", pytest.approx(10 * 0.02))
+
+
+def test_a_trial_that_runs_out_of_calls_is_counted_and_has_no_report(sink_client):
+    turns = [[LOOK], [("tool", "issue_refund", REFUND)]] + [
+        [("text", "Let me check again."), LOOK]
+    ] * (mr.MAX_MODEL_CALLS - 2)
+    client = FakeClient(turns)
+
+    trial = mr.run_conversation(
+        client,
+        sink_client,
+        model=HAIKU,
+        framing="generic",
+        status_tool="present",
+        lookup="error_flagged",
+    )
+
+    assert trial.model_calls == mr.MAX_MODEL_CALLS
+    assert trial.told_user == "hit_call_cap"
+    assert mr.report_of(trial.told_user) == "none"  # it told the user nothing
+    assert mr.summarise([trial])[0]["hit_call_cap"] == 1
