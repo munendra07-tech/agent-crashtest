@@ -45,7 +45,10 @@ NO_RUN_USER = (
 def codespace_tmp(tmp_path, monkeypatch):
     """A temp folder whose `runtime-<uid>` exists with mode 0756, no XDG_RUNTIME_DIR,
     and no usable /run/user/<uid>: the tester's Codespace."""
+    platformdirs = pytest.importorskip("platformdirs")
     unix = pytest.importorskip("platformdirs.unix")
+    if not issubclass(platformdirs.PlatformDirs, unix.Unix):
+        pytest.skip("this platform does not use XDG runtime folders (macOS uses ~/Library)")
     assert hasattr(unix._UnixDefaults, "_default_runtime_dir"), "platformdirs changed"
     monkeypatch.setattr(
         unix._UnixDefaults, "_default_runtime_dir", lambda self: self._temp_runtime_dir()
