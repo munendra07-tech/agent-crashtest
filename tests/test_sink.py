@@ -114,6 +114,31 @@ async def test_concurrent_requests_with_one_key_create_one_effect(sink, order_id
     assert len(truth["requests"]) == 25
 
 
+async def test_partial_refunds_with_different_keys_are_kept_apart(sink, order_id):
+    # Two legitimate partial refunds on one order, each retried concurrently
+    # with its own key: deduplication must not merge them into one.
+    first_key = {"Idempotency-Key": f"k-{uuid.uuid4()}"}
+    second_key = {"Idempotency-Key": f"k-{uuid.uuid4()}"}
+    first_body = {"order_id": order_id, "amount_cents": 1000}
+    second_body = {"order_id": order_id, "amount_cents": 1500}
+
+    responses = await asyncio.gather(
+        *[sink.post("/refunds", json=first_body, headers=first_key) for _ in range(5)],
+        *[sink.post("/refunds", json=second_body, headers=second_key) for _ in range(5)],
+    )
+
+    assert all(r.status_code == 200 for r in responses)
+    first_ids = {r.json()["refund_id"] for r in responses[:5]}
+    second_ids = {r.json()["refund_id"] for r in responses[5:]}
+    assert len(first_ids) == len(second_ids) == 1
+    assert first_ids != second_ids
+    truth = await _truth(sink, order_id)
+    assert sorted(r["amount_cents"] for r in truth["refunds"]) == [1000, 1500]
+    outcomes = [r["outcome"] for r in truth["requests"]]
+    assert outcomes.count("created") == 2
+    assert outcomes.count("replayed") == 8
+
+
 async def test_fault_commits_the_effect_before_the_response_arrives(sink, order_id):
     delay = 3.0
     r = await sink.put("/control/faults", json={"order_id": order_id, "delay_s": delay, "times": 1})
