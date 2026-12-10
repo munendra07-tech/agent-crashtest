@@ -24,9 +24,10 @@ REPO = Path(__file__).resolve().parents[3]
 @contextmanager
 def _database(args: argparse.Namespace):
     if args.local:
-        import pgserver
+        from crashtest.experiment.local_stack import ensure_runtime_dir, secure_postgres
 
-        from crashtest.experiment.local_stack import secure_postgres
+        ensure_runtime_dir()  # before the import: pgserver checks it at import time
+        import pgserver
 
         pgdata = (REPO / ".pgdata").resolve()
         pg = pgserver.get_server(str(pgdata), cleanup_mode="stop")

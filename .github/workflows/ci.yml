@@ -180,6 +180,19 @@ jobs:
             set -e
             crashtest --version
             crashtest selftest --trials 2
+            # A tester's Codespace (11 Dec 2026) had /tmp/runtime-<uid> with mode 0756
+            # and no usable XDG_RUNTIME_DIR, so platformdirs refused it and pgserver
+            # could not be imported. Rebuild that state, prove it is reproduced, then
+            # the selftest must still pass.
+            unset XDG_RUNTIME_DIR
+            ERR_FILE="$(mktemp)"
+            mkdir -p "/tmp/runtime-$(id -u)" && chmod 0756 "/tmp/runtime-$(id -u)"
+            if python -c "import platformdirs; platformdirs.user_runtime_path('x')" 2>/dev/null; then
+              echo "the 0756 runtime folder was not refused here; the check below proves nothing" >&2
+              exit 1
+            fi
+            crashtest selftest --trials 1 2> "$ERR_FILE" || { cat "$ERR_FILE" >&2; exit 1; }
+            grep -q "using .*crashtest-runtime-" "$ERR_FILE"
             cd "$(mktemp -d)"
             crashtest init-agent my_agent.py
             crashtest run refunds --agent my_agent.py --trials 2

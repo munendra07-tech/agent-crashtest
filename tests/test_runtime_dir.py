@@ -10,6 +10,7 @@ instead". These tests rebuild that state in a temporary folder.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import stat
 import subprocess
@@ -28,9 +29,27 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(os.lstat(path).st_mode)
 
 
+# Most Linux machines, GitHub's runners among them, have a usable /run/user/<uid>,
+# which platformdirs prefers to the temporary folder; a Codespace has none. Without
+# this patch the tests below would skip on CI and never exercise the fix (they did,
+# on the first version of this change). platformdirs' private method is checked
+# for, so a future platformdirs that renames it fails here loudly instead of skipping.
+NO_RUN_USER = (
+    "import platformdirs.unix as _u\n"
+    "assert hasattr(_u._UnixDefaults, '_default_runtime_dir'), 'platformdirs changed'\n"
+    "_u._UnixDefaults._default_runtime_dir = lambda self: self._temp_runtime_dir()\n"
+)
+
+
 @pytest.fixture
 def codespace_tmp(tmp_path, monkeypatch):
-    """A temp folder whose `runtime-<uid>` exists with mode 0756, and no XDG_RUNTIME_DIR."""
+    """A temp folder whose `runtime-<uid>` exists with mode 0756, no XDG_RUNTIME_DIR,
+    and no usable /run/user/<uid>: the tester's Codespace."""
+    unix = pytest.importorskip("platformdirs.unix")
+    assert hasattr(unix._UnixDefaults, "_default_runtime_dir"), "platformdirs changed"
+    monkeypatch.setattr(
+        unix._UnixDefaults, "_default_runtime_dir", lambda self: self._temp_runtime_dir()
+    )
     tmp = tmp_path / "tmp"
     tmp.mkdir()
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
@@ -44,12 +63,13 @@ def codespace_tmp(tmp_path, monkeypatch):
 
 
 def _strict_platformdirs() -> None:
-    platformdirs = pytest.importorskip("platformdirs")
-    try:
+    """platformdirs refuses the 0756 folder. Skip only for a release from before that check."""
+    import platformdirs
+
+    if importlib.util.find_spec("platformdirs._runtime") is None:
+        pytest.skip(f"platformdirs {platformdirs.__version__} predates the runtime-folder check")
+    with pytest.raises(PermissionError, match="set XDG_RUNTIME_DIR"):
         platformdirs.user_runtime_path(local_stack.PGSERVER_RUNTIME_APP)
-    except PermissionError:
-        return
-    pytest.skip(f"platformdirs {platformdirs.__version__} accepts a 0756 runtime folder")
 
 
 def test_a_rejected_fallback_folder_is_replaced_by_a_private_one(codespace_tmp):
@@ -106,12 +126,15 @@ def test_pgserver_imports_after_the_fix_where_it_failed_before(codespace_tmp):
     env.update(TMPDIR=str(codespace_tmp), TEMP=str(codespace_tmp), TMP=str(codespace_tmp))
 
     before = subprocess.run(
-        [sys.executable, "-c", "import pgserver"], env=env, capture_output=True, text=True
+        [sys.executable, "-c", NO_RUN_USER + "import pgserver"],
+        env=env,
+        capture_output=True,
+        text=True,
     )
     assert before.returncode != 0
     assert "set XDG_RUNTIME_DIR" in before.stderr
 
-    fixed = (
+    fixed = NO_RUN_USER + (
         "from crashtest.experiment.local_stack import ensure_runtime_dir\n"
         "ensure_runtime_dir()\n"
         "import pgserver\n"
