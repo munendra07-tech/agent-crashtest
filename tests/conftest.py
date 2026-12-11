@@ -10,6 +10,7 @@ control token then comes from CRASHTEST_CONTROL_TOKEN (Docker Compose requires i
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import uuid
@@ -22,7 +23,19 @@ import pytest_asyncio
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from crashtest import control_token  # noqa: E402
-from crashtest.experiment.local_stack import SERVED_TRANSPORTS, Stack, local_stack  # noqa: E402
+from crashtest.experiment.local_stack import (  # noqa: E402
+    SERVED_TRANSPORTS,
+    Stack,
+    ensure_runtime_dir,
+    local_stack,
+)
+
+# Test modules import pgserver while they are collected, and pgserver reads its
+# runtime folder at import time. In a Codespace whose /tmp/runtime-<uid> platformdirs
+# refuses (mode 0756), that stopped the whole run before any test; fix it first.
+# If no usable folder exists at all, only the tests that need pgserver fail.
+with contextlib.suppress(RuntimeError):
+    ensure_runtime_dir()
 
 
 @pytest.fixture(scope="session")

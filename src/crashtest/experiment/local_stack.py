@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import os
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -235,6 +237,85 @@ def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None =
     )
 
 
+PGSERVER_RUNTIME_APP = "python_PostgresServer"  # the name pgserver asks platformdirs for
+
+
+def ensure_runtime_dir() -> str | None:
+    """Give pgserver a usable runtime directory before it is imported.
+
+    pgserver asks platformdirs for a per-user runtime directory when it is
+    imported. Without a usable XDG_RUNTIME_DIR, platformdirs falls back to
+    `<tmp>/runtime-<uid>`, and newer releases refuse that folder when other users
+    can write to it (or it is a symlink, or someone else owns it). Some machines
+    (GitHub Codespaces, for one) already have it
+    with mode 0756, so importing pgserver fails. In that case point
+    XDG_RUNTIME_DIR at a private folder of our own and check again.
+
+    Returns the folder it set, or None when nothing had to change.
+    """
+    if sys.platform == "win32":
+        return None
+    try:
+        import platformdirs
+    except ImportError:  # pgserver is not installed; its own import will say so
+        return None
+    try:
+        platformdirs.user_runtime_path(PGSERVER_RUNTIME_APP)
+        return None
+    except PermissionError as exc:
+        # Drop platformdirs' instruction: it is handled here, so it would only read as
+        # if the run had failed.
+        reason = str(exc).removesuffix("; set XDG_RUNTIME_DIR instead")
+    path = _private_runtime_dir()
+    os.environ["XDG_RUNTIME_DIR"] = path
+    try:
+        platformdirs.user_runtime_path(PGSERVER_RUNTIME_APP)
+    except PermissionError as exc:
+        raise RuntimeError(
+            f"no usable runtime directory for the bundled PostgreSQL ({reason}; "
+            f"then {exc}). Set XDG_RUNTIME_DIR to a folder you own with mode 0700."
+        ) from exc
+    print(
+        f"note: the default runtime folder is unusable ({reason}); the bundled "
+        f"PostgreSQL uses {path} instead. Nothing to do.",
+        file=sys.stderr,
+    )
+    return path
+
+
+def _private_runtime_dir() -> str:
+    """A folder only this user can use: `<tmp>/crashtest-runtime-<uid>`, mode 0700.
+
+    The name is stable, so every crashtest process shares pgserver's lock file.
+    If someone else owns that name, or it is not a real folder, a fresh
+    `mkdtemp` folder is used instead.
+    """
+    uid: int = getattr(os, "geteuid")()  # noqa: B009 - Unix only; os.geteuid is absent on Windows
+    path = os.path.join(tempfile.gettempdir(), f"crashtest-runtime-{uid}")
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        return tempfile.mkdtemp(prefix="crashtest-runtime-")
+    # Check and fix the folder through a descriptor that refuses symlinks, so the
+    # name cannot be swapped for a symlink between the check and the chmod.
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:  # a symlink, or not a folder, at that name
+        return tempfile.mkdtemp(prefix="crashtest-runtime-")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            return tempfile.mkdtemp(prefix="crashtest-runtime-")
+        if info.st_mode & 0o777 != 0o700:
+            getattr(os, "fchmod")(fd, 0o700)  # noqa: B009 - Unix only
+    finally:
+        os.close(fd)
+    return path
+
+
 # pgserver creates its data directory with trust authentication: any process that
 # reaches the server (TCP on 127.0.0.1 on Windows, a Unix socket elsewhere) could
 # connect as the superuser with no password, and so change the refunds the verdict
@@ -456,6 +537,7 @@ def local_stack(
     if database_url:
         check_dedicated_database(database_url)
     else:
+        ensure_runtime_dir()  # before the import: pgserver checks it at import time
         import pgserver  # imported here so the Docker and external-database paths need not
 
         pgdata_path = Path(pgdata or os.environ.get("CRASHTEST_PGDATA", ".pgdata")).resolve()

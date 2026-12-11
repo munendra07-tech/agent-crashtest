@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fix: `crashtest selftest` failed in GitHub Codespaces** with "runtime directory /tmp/runtime-1000 has writable mode 0756; set XDG_RUNTIME_DIR instead" (reported by a tester, 11 December 2026). The bundled PostgreSQL (pgserver) asks platformdirs for a per-user runtime folder when it is imported. Without a usable `XDG_RUNTIME_DIR`, platformdirs falls back to `<tmp>/runtime-<uid>`, and newer releases (4.14.8 here) refuse that folder when other users can write to it. Some machines, Codespaces among them, already have it with such a mode (0756). crashtest now checks before importing pgserver; if the folder is refused, it uses a private folder of its own (`<tmp>/crashtest-runtime-<uid>`, mode 0700) and says so on stderr. It does not loosen platformdirs' check or touch the other folder. The test suite gets the same fix, so `pytest` no longer stops at collection there. In a Codespace, `git pull` (the install is editable) or a new Codespace picks up the fix; elsewhere, until this is released, `chmod 700 /tmp/runtime-$(id -u)` before `crashtest selftest` works around it.
+
 ## 0.6.4 (9 December 2026): a password on the bundled database, secrets kept out of reports, Codespaces, and a Google ADK example
 
 No verdict, checker or contract change. Every existing command behaves as before, apart from clearer report text and a password on the bundled database. Upgrade with `pip install -U "agent-crashtest[local]"`.
