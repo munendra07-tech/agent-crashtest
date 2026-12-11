@@ -9,6 +9,9 @@ name: Reproduce a tester report
 # The outcome tells the maintainer whether the harness itself works on that setup:
 #   harness works     every self-test passed: the tester's agent is the likely subject
 #   harness fails     a self-test failed here too: a bug to reproduce and fix
+#   no bundled database  pgserver has no build for this setup (Python 3.13, say) and
+#                     crashtest said so; on Linux the runs then use a PostgreSQL
+#                     container through CRASHTEST_DATABASE_URL instead (from 0.6.5)
 
 on:
   workflow_dispatch:
@@ -98,6 +101,22 @@ jobs:
             "agent-crashtest[local] @ git+https://github.com/${GITHUB_REPOSITORY}@${REF}"
           "$BIN/python" --version
           "$BIN/python" -c "import importlib.metadata as m; print('agent-crashtest', m.version('agent-crashtest'))"
+          # From 0.6.5 the [local] extra leaves pgserver out where it has no build.
+          # On Linux, test the route the README gives those users: their own PostgreSQL.
+          if "$BIN/python" -c "import pgserver" 2>/dev/null; then
+            echo "DB=bundled" >> "$GITHUB_ENV"
+          elif [ "$RUNNER_OS" = Linux ]; then
+            docker run -d --name crashtest-pg -e POSTGRES_USER=crashtest -e POSTGRES_PASSWORD=crashtest \
+              -e POSTGRES_DB=crashtest -p 127.0.0.1:5432:5432 postgres:16
+            for i in $(seq 1 60); do
+              docker exec crashtest-pg pg_isready -h 127.0.0.1 -U crashtest && break
+              sleep 2
+            done
+            echo "CRASHTEST_DATABASE_URL=postgresql://crashtest:crashtest@127.0.0.1:5432/crashtest" >> "$GITHUB_ENV"
+            echo "DB=external" >> "$GITHUB_ENV"
+          else
+            echo "DB=none" >> "$GITHUB_ENV"
+          fi
 
       - name: Self-test and both example agents
         working-directory: ${{ runner.temp }}
@@ -134,12 +153,27 @@ jobs:
               results.append(entry)
           selftests = [r for r in results if r["run"] == "selftest"]
           works = all(r["exit_code"] == 0 for r in selftests)
+          db = os.environ.get("DB", "bundled")
+          # No pgserver build here, and crashtest said so (exit 2 with its message):
+          # expected, not a harness bug. Only where no external database was tried.
+          explained = db == "none" and all(
+              r["exit_code"] == 2
+              and "no bundled PostgreSQL for" in open(f"out/selftest-{r['scenario']}.txt", encoding="utf-8", errors="replace").read()
+              for r in selftests
+          )
+          if works:
+              outcome = "harness works" + (" (external PostgreSQL)" if db == "external" else "")
+          elif explained:
+              outcome = "no bundled database (expected on this setup; use --database-url)"
+          else:
+              outcome = "harness fails"
           summary = {
               "issue": os.environ["ISSUE"] or None,
               "os": os.environ["OS_NAME"],
               "python": os.environ["PY"],
               "ref": os.environ["REF"],
-              "outcome": "harness works" if works else "harness fails",
+              "database": db,
+              "outcome": outcome,
               "results": results,
           }
           json.dump(summary, open("out/summary.json", "w"), indent=2)
@@ -156,7 +190,7 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
               f.write("\n".join(lines) + "\n")
           print(json.dumps(summary, indent=2))
-          if not works:
+          if outcome == "harness fails":
               raise SystemExit("a self-test failed on this setup: the harness, not the tester's agent")
           EOF
 

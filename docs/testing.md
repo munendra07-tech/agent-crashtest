@@ -8,7 +8,7 @@ How to run the project's own tests, and what they cover. To test *your agent* wi
 python3.12 -m venv .venv && . .venv/bin/activate && pip install -e ".[dev]"
 ```
 
-On Windows: `py -3.12 -m venv .venv`, then `.venv\Scripts\activate`. The `dev` extra brings pytest, ruff, mypy and a pip-installable PostgreSQL (`pgserver`), so no Docker is needed. On Windows, keep the checkout in a folder whose path has only ASCII characters: the bundled PostgreSQL tools fail on other paths.
+On Windows: `py -3.12 -m venv .venv`, then `.venv\Scripts\activate`. The `dev` extra brings pytest, ruff, mypy and a pip-installable PostgreSQL (`pgserver`), so no Docker is needed. pgserver comes only on 64-bit Python 3.12 on x86_64 Linux, macOS or Windows; elsewhere the tests that need PostgreSQL skip, unless `CRASHTEST_SINK_URL` and `CRASHTEST_MCP_URL` point at a running stack. On Windows, keep the checkout in a folder whose path has only ASCII characters: the bundled PostgreSQL tools fail on other paths.
 
 ## Run the checks
 

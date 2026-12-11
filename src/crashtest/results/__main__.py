@@ -24,10 +24,9 @@ REPO = Path(__file__).resolve().parents[3]
 @contextmanager
 def _database(args: argparse.Namespace):
     if args.local:
-        from crashtest.experiment.local_stack import ensure_runtime_dir, secure_postgres
+        from crashtest.experiment.local_stack import import_pgserver, secure_postgres
 
-        ensure_runtime_dir()  # before the import: pgserver checks it at import time
-        import pgserver
+        pgserver = import_pgserver()
 
         pgdata = (REPO / ".pgdata").resolve()
         pg = pgserver.get_server(str(pgdata), cleanup_mode="stop")
@@ -73,4 +72,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from crashtest.experiment.local_stack import BundledDatabaseUnavailable
+
+    try:
+        sys.exit(main())
+    except (BundledDatabaseUnavailable, RuntimeError) as exc:
+        print(f"crashtest.results: {exc}", file=sys.stderr)
+        sys.exit(2)
