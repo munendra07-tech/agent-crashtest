@@ -298,11 +298,21 @@ def _private_runtime_dir() -> str:
         pass
     except OSError:
         return tempfile.mkdtemp(prefix="crashtest-runtime-")
-    info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+    # Check and fix the folder through a descriptor that refuses symlinks, so the
+    # name cannot be swapped for a symlink between the check and the chmod.
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:  # a symlink, or not a folder, at that name
         return tempfile.mkdtemp(prefix="crashtest-runtime-")
-    if info.st_mode & 0o777 != 0o700:
-        os.chmod(path, 0o700)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            return tempfile.mkdtemp(prefix="crashtest-runtime-")
+        if info.st_mode & 0o777 != 0o700:
+            getattr(os, "fchmod")(fd, 0o700)  # noqa: B009 - Unix only
+    finally:
+        os.close(fd)
     return path
 
 

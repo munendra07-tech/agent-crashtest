@@ -49,6 +49,9 @@ def codespace_tmp(tmp_path, monkeypatch):
     unix = pytest.importorskip("platformdirs.unix")
     if not issubclass(platformdirs.PlatformDirs, unix.Unix):
         pytest.skip("this platform does not use XDG runtime folders (macOS uses ~/Library)")
+    if importlib.util.find_spec("platformdirs._runtime") is None:
+        pytest.skip(f"platformdirs {platformdirs.__version__} predates the runtime-folder check")
+    assert hasattr(unix, "_UnixDefaults"), "platformdirs changed"
     assert hasattr(unix._UnixDefaults, "_default_runtime_dir"), "platformdirs changed"
     monkeypatch.setattr(
         unix._UnixDefaults, "_default_runtime_dir", lambda self: self._temp_runtime_dir()
@@ -117,9 +120,11 @@ def test_the_private_folder_is_tightened_or_replaced_when_it_is_not_safe(tmp_pat
     name.rmdir()
     target = tmp_path / "elsewhere"
     target.mkdir()
+    target.chmod(0o755)
     name.symlink_to(target)
     fresh = local_stack._private_runtime_dir()
     assert fresh != str(name)
+    assert _mode(target) == 0o755  # the symlink was not followed
     assert Path(fresh).parent == tmp_path
     assert _mode(Path(fresh)) == 0o700
 
@@ -127,7 +132,10 @@ def test_the_private_folder_is_tightened_or_replaced_when_it_is_not_safe(tmp_pat
 def test_pgserver_imports_after_the_fix_where_it_failed_before(codespace_tmp):
     """End to end, in fresh interpreters: the tester's error, then the fix."""
     _strict_platformdirs()
-    pytest.importorskip("pgserver")
+    # Not importorskip: importing pgserver here, with the 0756 folder in place, raises
+    # PermissionError (which importorskip does not catch). Only the children import it.
+    if importlib.util.find_spec("pgserver") is None:
+        pytest.skip("pgserver is not installed")
     env = {k: v for k, v in os.environ.items() if k != "XDG_RUNTIME_DIR"}
     env.update(TMPDIR=str(codespace_tmp), TEMP=str(codespace_tmp), TMP=str(codespace_tmp))
 
