@@ -245,8 +245,9 @@ def ensure_runtime_dir() -> str | None:
 
     pgserver asks platformdirs for a per-user runtime directory when it is
     imported. Without a usable XDG_RUNTIME_DIR, platformdirs falls back to
-    `<tmp>/runtime-<uid>`, and newer releases refuse that folder unless its mode
-    is exactly 0700. Some machines (GitHub Codespaces, for one) already have it
+    `<tmp>/runtime-<uid>`, and newer releases refuse that folder when other users
+    can write to it (or it is a symlink, or someone else owns it). Some machines
+    (GitHub Codespaces, for one) already have it
     with mode 0756, so importing pgserver fails. In that case point
     XDG_RUNTIME_DIR at a private folder of our own and check again.
 
@@ -262,7 +263,9 @@ def ensure_runtime_dir() -> str | None:
         platformdirs.user_runtime_path(PGSERVER_RUNTIME_APP)
         return None
     except PermissionError as exc:
-        reason = str(exc)
+        # Drop platformdirs' instruction: it is handled here, so it would only read as
+        # if the run had failed.
+        reason = str(exc).removesuffix("; set XDG_RUNTIME_DIR instead")
     path = _private_runtime_dir()
     os.environ["XDG_RUNTIME_DIR"] = path
     try:
@@ -272,7 +275,11 @@ def ensure_runtime_dir() -> str | None:
             f"no usable runtime directory for the bundled PostgreSQL ({reason}; "
             f"then {exc}). Set XDG_RUNTIME_DIR to a folder you own with mode 0700."
         ) from exc
-    print(f"note: {reason}; using {path} instead", file=sys.stderr)
+    print(
+        f"note: the default runtime folder is unusable ({reason}); the bundled "
+        f"PostgreSQL uses {path} instead. Nothing to do.",
+        file=sys.stderr,
+    )
     return path
 
 

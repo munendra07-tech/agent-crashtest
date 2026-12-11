@@ -192,7 +192,16 @@ jobs:
               exit 1
             fi
             crashtest selftest --trials 1 2> "$ERR_FILE" || { cat "$ERR_FILE" >&2; exit 1; }
-            grep -q "using .*crashtest-runtime-" "$ERR_FILE"
+            grep -q "PostgreSQL uses .*crashtest-runtime-" "$ERR_FILE"
+            if grep -q "set XDG_RUNTIME_DIR" "$ERR_FILE"; then
+              echo "the note repeats platformdirs' instruction, so it reads as a failure" >&2
+              exit 1
+            fi
+            # A contributor in the same state runs pytest (CONTRIBUTING.md): collecting
+            # every test module, some of which import pgserver, must not stop the run.
+            pip install --disable-pip-version-check -q -e ".[dev,local]"
+            python -m pytest -q -p no:cacheprovider --collect-only > /dev/null
+            python -m pytest -q -p no:cacheprovider tests/test_pg_recovery.py tests/test_runtime_dir.py
             cd "$(mktemp -d)"
             crashtest init-agent my_agent.py
             crashtest run refunds --agent my_agent.py --trials 2

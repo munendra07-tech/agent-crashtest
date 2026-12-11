@@ -2,7 +2,7 @@
 
 pgserver asks platformdirs for a per-user runtime folder when it is imported.
 Without XDG_RUNTIME_DIR, platformdirs falls back to `<tmp>/runtime-<uid>`, and
-newer releases refuse that folder unless its mode is 0700. In the tester's
+newer releases refuse that folder when other users can write to it. In the tester's
 Codespace it already existed with mode 0756, so `crashtest selftest` failed with
 "runtime directory /tmp/runtime-1000 has writable mode 0756; set XDG_RUNTIME_DIR
 instead". These tests rebuild that state in a temporary folder.
@@ -55,7 +55,10 @@ def codespace_tmp(tmp_path, monkeypatch):
     )
     tmp = tmp_path / "tmp"
     tmp.mkdir()
-    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    # setenv first so monkeypatch records the variable (even if it was unset) and
+    # teardown undoes what ensure_runtime_dir writes to os.environ directly.
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/unused")
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
     for name in ("TMPDIR", "TEMP", "TMP"):
         monkeypatch.setenv(name, str(tmp))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp))
@@ -144,4 +147,7 @@ def test_pgserver_imports_after_the_fix_where_it_failed_before(codespace_tmp):
     )
     after = subprocess.run([sys.executable, "-c", fixed], env=env, capture_output=True, text=True)
     assert after.returncode == 0, after.stderr
-    assert "using" in after.stderr  # the note says which folder it used
+    # The note names the folder it used, and does not repeat platformdirs' instruction,
+    # which would read as if the run still failed.
+    assert "crashtest-runtime-" in after.stderr
+    assert "set XDG_RUNTIME_DIR" not in after.stderr
