@@ -60,7 +60,7 @@ crashtest selftest
 
 No Docker is needed. The package itself runs on Python 3.12 or later, but its bundled PostgreSQL (the `local` extra) needs **64-bit Python 3.12 on x86_64 Linux, macOS (Intel or Apple silicon) or Windows**, because the package that provides it (`pgserver`) publishes builds only for those. From 0.6.5, on Python 3.13 or later, ARM Linux or Windows on ARM, the install leaves out the bundled database (0.6.4 and earlier fail to install there). On Alpine (musl) and with 32-bit Python on Windows, pip cannot tell, and `[local]` still fails to install; install `agent-crashtest` without it. See [Common install failures](#common-install-failures).
 
-Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.6.4"`.
+Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.6.5"`.
 
 **Install it in its own environment**, not in your agent's project: agent-crashtest needs `mcp` 2.x, and pip will upgrade (or downgrade) packages that your project pins, which can break it. A fresh virtual environment (`python -m venv .venv-crashtest`), or `pipx install "agent-crashtest[local]"`, keeps them apart. Your agent still runs with its own Python and packages: pass `--python path/to/your/project/venv/bin/python` to `crashtest run`. If pip already changed your project's environment, reinstall your project's own requirements there (for example `pip install -r requirements.txt`).
 
@@ -211,7 +211,7 @@ The sink plays the outside world: each row in its `refunds` table is a refund th
 ## In CI: the GitHub Action
 
 ```yaml
-- uses: munendra07-tech/agent-crashtest@v0.6.4
+- uses: munendra07-tech/agent-crashtest@v0.6.5
   with:
     agent: path/to/my_agent.py   # or naive, stable_key
     scenario: every              # all four scenarios; all = the first two; default refunds

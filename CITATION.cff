@@ -7,8 +7,8 @@ authors:
 repository-code: "https://github.com/munendra07-tech/agent-crashtest"
 url: "https://github.com/munendra07-tech/agent-crashtest"
 license: MIT
-version: "0.6.3"
-date-released: "2026-11-29"
+version: "0.6.5"
+date-released: "2026-12-12"
 keywords:
   - model-context-protocol
   - mcp

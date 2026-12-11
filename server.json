@@ -7,12 +7,12 @@
     "url": "https://github.com/munendra07-tech/agent-crashtest",
     "source": "github"
   },
-  "version": "0.6.4",
+  "version": "0.6.5",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "agent-crashtest",
-      "version": "0.6.4",
+      "version": "0.6.5",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

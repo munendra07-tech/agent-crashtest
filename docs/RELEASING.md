@@ -16,7 +16,7 @@ A release is published only when all of these hold:
 
 ## Steps
 
-1. Set `version` in `pyproject.toml`. Add the `CHANGELOG.md` entry, headed `## X.Y.Z (prepared, not released): ...`.
+1. Set `version` in `pyproject.toml`, both `version` fields in `server.json`, and `version` and `date-released` in `CITATION.cff`. Add the `CHANGELOG.md` entry, headed `## X.Y.Z (prepared, not released): ...`.
 2. Push to `main` and wait for CI.
 3. In the release commit, date the changelog heading, and point the README's install command and Action usage (`uses: munendra07-tech/agent-crashtest@vX.Y.Z`) at the new tag. Push, and wait for CI on that commit.
 4. Tag and publish from that exact commit. The release notes are the changelog entry plus install and upgrade notes:
