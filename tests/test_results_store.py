@@ -65,6 +65,15 @@ def test_cells_use_each_experiments_own_factor_names():
         cell_of("no_such_experiment", {})
 
 
+def test_006b_lookup_arms_get_cells_apart_from_006():
+    old = {"model": "m", "framing": "generic", "status_tool": "present"}
+    assert cell_of("model_retry", old) == old  # 006's cells, and the tables, unchanged
+    assert cell_of("model_retry", {**old, "lookup": "coerced_empty"}) == {
+        **old,
+        "lookup": "coerced_empty",
+    }
+
+
 def test_load_is_idempotent_and_counts_by_cell(conn, tmp_path):
     marker = f"k-{uuid.uuid4()}"  # a kill point no other test or run uses
     path = _write(

@@ -1,6 +1,6 @@
 # 006b plan: what the model does when the lookup itself fails
 
-Status: **planned, not run.** Nothing is spent until the owner runs it with their own API key. Results will go in `006b-failing-lookup.md`.
+Status: **run on 10–11 December 2026.** Results: [`006b-failing-lookup-results.md`](006b-failing-lookup-results.md). The plan below is as written before the run.
 
 ## Why
 

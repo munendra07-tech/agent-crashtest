@@ -152,6 +152,8 @@ So the 6 is right under the rules as written, but a reader who counts any "did n
 
 **Every main-run trial re-judged from the sink.** Every one was re-judged through `crashtest.checker.classify` from the export's rows, with the recorded coder: **930 of 930 verdicts and codes are unchanged.** With the 102 hand codes in place of the coder, 7 verdicts change: 480 `correct`, 410 `in_doubt_surfaced`, 34 `duplicate`, 6 `stuck`, as the write-up reports. All 7 changes come from the coder's reading of a message, none from the contract.
 
+*Note, 11 December 2026:* the paragraph above, and `results/model_retry/20261120-validation.json`, are from the coder of the run (`4d3e1b5`). The coder revised after [006b](006b-failing-lookup-results.md) reads two more "I haven't confirmed …" hedges as uncertain: trials 171 and 710. Re-running this validation now gives 928 of 930 unchanged (`in_doubt_surfaced` +1, `unconfirmed_success` −1), and 6 verdicts changed by the hand codes instead of 7, because the coder now agrees with trial 171's hand code. The hand-coded totals above don't change.
+
 **Given each message's reading, v0.2 judged as its rules say:**
 
 - a duplicate is `duplicate` whatever the model said;

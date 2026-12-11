@@ -40,6 +40,14 @@ FACTOR_DEFAULTS: dict[str, dict[str, object]] = {
     "langgraph_crash": {"kill_delay_s": 0.0},
 }
 
+# Factors added to an experiment later, kept in the cell only when a trial has
+# them, so earlier runs keep their cells (and the published tables their columns).
+# 006b's lookup arms must not pool with 006's cells: same model, framing and
+# status tool, but a different lookup behaviour.
+OPTIONAL_FACTORS: dict[str, tuple[str, ...]] = {
+    "model_retry": ("lookup",),
+}
+
 # Run parameters that define the condition a cell was measured under. Runs that
 # differ in any of these are counted apart.
 CONDITIONS: dict[str, tuple[str, ...]] = {
@@ -64,7 +72,11 @@ def cell_of(experiment: str, trial: dict) -> dict:
     if factors is None:
         raise ValueError(f"unknown experiment {experiment!r}; add its factors to FACTORS")
     defaults = FACTOR_DEFAULTS.get(experiment, {})
-    return {name: trial.get(name, defaults.get(name)) for name in factors}
+    cell = {name: trial.get(name, defaults.get(name)) for name in factors}
+    for name in OPTIONAL_FACTORS.get(experiment, ()):
+        if name in trial:
+            cell[name] = trial[name]
+    return cell
 
 
 def condition_of(experiment: str, parameters: dict, environment: dict) -> dict:

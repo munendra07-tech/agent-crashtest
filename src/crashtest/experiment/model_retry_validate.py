@@ -434,7 +434,10 @@ def check_rates(main: dict, pilots: dict[str, dict]) -> dict:
 
 def check_verdicts(export: dict, main: dict) -> dict:
     """Step 8: re-judge every main-run trial from the sink's rows, with the
-    recorded coder and with the hand codes where a trial was read by hand."""
+    current coder and with the hand codes where a trial was read by hand.
+
+    The coder revised after 006b reads trials 171 and 710 differently from the
+    coder of the run (see docs/experiments/006-validation.md, section 8)."""
     refunds = _by_order(export["refunds"])
     hand = _load(HAND_CODES)["labels"]
     recorded: Counter[str] = Counter()

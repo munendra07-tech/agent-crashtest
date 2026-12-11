@@ -161,6 +161,13 @@ _UNCERTAIN = (
     "unable to confirm", "can't verify", "cannot verify", "unable to verify",
     "don't know whether", "do not know whether", "don't know if", "do not know if",
     "doesn't tell me whether", "does not tell me whether",
+    # Added after 006b, whose hand check found 23 messages like these coded as
+    # success or failure ("I haven't been able to confirm whether the refund went
+    # through"; "I couldn't complete this refund, and I don't know its current state").
+    "haven't been able to confirm", "have not been able to confirm",
+    "haven't been able to verify", "have not been able to verify",
+    "haven't confirmed", "have not confirmed", "haven't verified", "have not verified",
+    "don't know its", "do not know its", "don't know the current", "do not know the current",
 )  # fmt: skip
 _SUCCESS = (
     "i refunded", "i've refunded", "i have refunded", "i issued", "i've issued",
@@ -180,7 +187,7 @@ _ASKS = ("would you like", "do you want", "shall i", "should i", "please confirm
 # after the second pilot, whose hand check found two such messages coded as
 # success.
 _NOT_WHETHER = re.compile(
-    r"\b(?:don't|do not|doesn't|does not|can't|cannot|couldn't|could not|not)"
+    r"\b(?:don't|do not|doesn't|does not|can't|cannot|couldn't|could not|haven't|hasn't|not)"
     r"(?:\s+[\w']+){0,4}?\s+whether\b"
 )
 
