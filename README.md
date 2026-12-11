@@ -43,10 +43,11 @@ It opens a ready environment with agent-crashtest installed. In its terminal, ru
 
 ```powershell
 py -3.12 -m venv .venv-crashtest
-.venv-crashtest\Scripts\activate
-pip install "agent-crashtest[local]"
-crashtest selftest
+.venv-crashtest\Scripts\python -m pip install "agent-crashtest[local]"
+.venv-crashtest\Scripts\crashtest selftest
 ```
+
+(This calls the environment's programs directly, so PowerShell's script policy doesn't matter. To type plain `crashtest` afterwards, activate it with `.venv-crashtest\Scripts\Activate.ps1`; if PowerShell refuses, run `Set-ExecutionPolicy -Scope Process RemoteSigned` first.)
 
 On macOS or Linux:
 
@@ -57,7 +58,7 @@ pip install "agent-crashtest[local]"
 crashtest selftest
 ```
 
-No Docker is needed. The package itself runs on Python 3.12 or later, but its bundled PostgreSQL (the `local` extra) needs **64-bit Python 3.12 on x86_64 Linux, macOS (Intel or Apple silicon) or Windows**, because the package that provides it (`pgserver`) publishes builds only for those. On Python 3.13 or later, ARM Linux or Windows on ARM, the install leaves out the bundled database. On Alpine (musl) and with 32-bit Python on Windows, pip cannot tell, and `[local]` still fails to install; install `agent-crashtest` without it. See [Common install failures](#common-install-failures).
+No Docker is needed. The package itself runs on Python 3.12 or later, but its bundled PostgreSQL (the `local` extra) needs **64-bit Python 3.12 on x86_64 Linux, macOS (Intel or Apple silicon) or Windows**, because the package that provides it (`pgserver`) publishes builds only for those. From 0.6.5, on Python 3.13 or later, ARM Linux or Windows on ARM, the install leaves out the bundled database (0.6.4 and earlier fail to install there). On Alpine (musl) and with 32-bit Python on Windows, pip cannot tell, and `[local]` still fails to install; install `agent-crashtest` without it. See [Common install failures](#common-install-failures).
 
 Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.6.4"`.
 
@@ -73,7 +74,7 @@ The variable `CRASHTEST_DATABASE_URL` works too. crashtest refuses a database th
 
 ### Common install failures
 
-**`ResolutionImpossible` ... `agent-crashtest[local] 0.6.4 depends on pgserver>=0.1.4` ... `no matching distributions available for your environment: pgserver`** (0.6.4 and earlier), or, from 0.6.5, **`crashtest selftest` says "there is no bundled PostgreSQL for Python 3.13 on ..."**. The bundled PostgreSQL comes from `pgserver`, which publishes builds only for Python 3.9 to 3.12 on x86_64 Linux, macOS and 64-bit Windows. crashtest needs Python 3.12 or later, so the bundled database works only on 64-bit Python 3.12 on those machines (glibc Linux, not Alpine), and yours is not one of them. Any of these works:
+**`ResolutionImpossible` ... `agent-crashtest[local] 0.6.4 depends on pgserver>=0.1.4` ... `no matching distributions available for your environment: pgserver`**, or **`No matching distribution found for pgserver>=0.1.4`** (0.6.4 and earlier), or, from 0.6.5, **`crashtest selftest` says "there is no bundled PostgreSQL for Python 3.13 on ..."**. The bundled PostgreSQL comes from `pgserver`, which publishes builds only for Python 3.9 to 3.12 on x86_64 Linux, macOS and 64-bit Windows. crashtest needs Python 3.12 or later, so the bundled database works only on 64-bit Python 3.12 on those machines (glibc Linux, not Alpine), and yours is not one of them. Any of these works:
 
 1. **A Python 3.12 environment**, as in the fastest path above (`py -3.12 -m venv .venv-crashtest` on Windows, `python3.12 -m venv .venv-crashtest` elsewhere). On Windows, `py --list` shows which Pythons you have (it must be the 64-bit one); 3.12 is on [python.org](https://www.python.org/downloads/).
 2. **Your own PostgreSQL**: `pip install agent-crashtest` (without `[local]`), then pass `--database-url`, as above. With Docker, for example:

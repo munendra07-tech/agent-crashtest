@@ -78,10 +78,16 @@ def _hide_pgserver(monkeypatch):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
+    real_find_spec = ls.importlib.util.find_spec
+    monkeypatch.setattr(
+        ls.importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "pgserver" else real_find_spec(name, *a),
+    )
 
 
-def _pretend(monkeypatch, python, sys_platform, system, machine, libc, impl="CPython"):
-    facts = (python, sys_platform, system, machine, libc, impl)
+def _pretend(monkeypatch, python, sys_platform, system, machine, libc, impl="CPython", cpu=None):
+    facts = (python, sys_platform, system, machine, libc, impl, cpu or machine)
     monkeypatch.setattr(ls, "_this_machine", lambda: facts)
 
 
@@ -98,13 +104,70 @@ def test_32_bit_windows_python_and_pypy_are_told_what_they_need(monkeypatch):
     assert "no bundled PostgreSQL for PyPy 3.12" in str(err.value)
 
 
-def test_this_machine_reports_the_interpreter_not_the_cpu():
-    python, sys_platform, _system, machine, _libc, impl = ls._this_machine()
-    assert python == (ls.sys.version_info.major, ls.sys.version_info.minor)
-    assert sys_platform == ls.sys.platform
-    if sys_platform == "win32" and ls.sysconfig.get_platform() == "win-amd64":
-        assert machine == "AMD64"
-    assert impl == ls.platform.python_implementation()
+@pytest.mark.parametrize(
+    ("sys_platform", "build", "cpu", "maxsize", "machine"),
+    [
+        ("win32", "win32", "AMD64", 2**31 - 1, "x86"),  # 32-bit Python on x64 Windows
+        ("win32", "win-amd64", "ARM64", 2**63 - 1, "AMD64"),  # x64 Python on Windows on ARM
+        ("linux", "linux-x86_64", "x86_64", 2**31 - 1, "i686"),  # 32-bit userland
+        ("linux", "linux-x86_64", "x86_64", 2**63 - 1, "x86_64"),
+    ],
+)
+def test_this_machine_reports_the_interpreter_not_the_cpu(
+    monkeypatch, sys_platform, build, cpu, maxsize, machine
+):
+    monkeypatch.setattr(ls.sys, "platform", sys_platform)
+    monkeypatch.setattr(ls.sys, "maxsize", maxsize)
+    monkeypatch.setattr(ls.sysconfig, "get_platform", lambda: build)
+    monkeypatch.setattr(ls.platform, "machine", lambda: cpu)
+    monkeypatch.setattr(ls.platform, "libc_ver", lambda: ("glibc", "2.39"))
+    facts = ls._this_machine()
+    assert facts[3] == machine and facts[6] == cpu
+
+
+def test_x64_python_on_windows_on_arm_is_told_to_install_pgserver_by_hand(monkeypatch):
+    _hide_pgserver(monkeypatch)
+    _pretend(monkeypatch, (3, 12), "win32", "Windows", "AMD64", "", cpu="ARM64")
+    with pytest.raises(ls.BundledDatabaseUnavailable) as err:
+        ls.import_pgserver()
+    msg = str(err.value)
+    assert "sees a ARM64 machine" in msg and "pip install pgserver" in msg
+    assert 'agent-crashtest[local]"' not in msg
+
+
+def test_a_missing_pgserver_never_touches_the_runtime_folder(monkeypatch):
+    _hide_pgserver(monkeypatch)
+    called = []
+    monkeypatch.setattr(ls, "ensure_runtime_dir", lambda: called.append(1))
+    with pytest.raises(ls.BundledDatabaseUnavailable):
+        ls.import_pgserver()
+    assert called == []
+
+
+def test_a_broken_pgserver_says_so_instead_of_not_installed(monkeypatch):
+    real_import = builtins.__import__
+
+    def broken(name, *args, **kwargs):
+        if name == "pgserver":
+            raise ImportError("DLL load failed while importing _psutil_windows", name="psutil")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(ls.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(ls, "ensure_runtime_dir", lambda: None)
+    monkeypatch.setattr(builtins, "__import__", broken)
+    with pytest.raises(ls.BundledDatabaseUnavailable) as err:
+        ls.import_pgserver()
+    assert "installed but could not be imported" in str(err.value)
+    assert "_psutil_windows" in str(err.value)
+
+
+def test_serve_with_an_unusable_database_url_exits_2(monkeypatch, tmp_path, capsys):
+    from crashtest import cli
+
+    monkeypatch.chdir(tmp_path)
+    url = "postgresql://u:p@127.0.0.1:1/x"
+    assert cli.main(["serve", "--database-url", url]) == 2
+    assert "the local stack did not start" in capsys.readouterr().err
 
 
 def test_alpine_is_told_it_has_no_glibc(monkeypatch):

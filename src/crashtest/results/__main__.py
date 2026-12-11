@@ -72,4 +72,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from crashtest.experiment.local_stack import BundledDatabaseUnavailable
+
+    try:
+        sys.exit(main())
+    except (BundledDatabaseUnavailable, RuntimeError) as exc:
+        print(f"crashtest.results: {exc}", file=sys.stderr)
+        sys.exit(2)

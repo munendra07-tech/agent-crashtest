@@ -7,6 +7,7 @@ same code the Docker images run; only the way the processes are started differs.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import platform
 import socket
@@ -63,9 +64,15 @@ def pgserver_has_wheel(
 _WINDOWS_BUILDS = {"win-amd64": "AMD64", "win32": "x86", "win-arm64": "ARM64"}
 
 
-def _this_machine() -> tuple[tuple[int, int], str, str, str, str, str]:
-    """(Python version, sys.platform, OS name, machine, libc, implementation)."""
-    machine = platform.machine() or "an unknown machine"
+def _this_machine() -> tuple[tuple[int, int], str, str, str, str, str, str]:
+    """(Python version, sys.platform, OS name, machine, libc, implementation, cpu).
+
+    `machine` is what this interpreter is built for; `cpu` is platform.machine(), the
+    value pip's `platform_machine` marker sees. They differ for x64 Python on Windows
+    on ARM, or 32-bit Python on a 64-bit OS.
+    """
+    cpu = platform.machine() or "an unknown machine"
+    machine = cpu
     if sys.platform == "win32":
         machine = _WINDOWS_BUILDS.get(sysconfig.get_platform(), machine)
     elif machine == "x86_64" and sys.maxsize <= 2**32:
@@ -78,17 +85,27 @@ def _this_machine() -> tuple[tuple[int, int], str, str, str, str, str]:
         machine,
         libc,
         platform.python_implementation(),
+        cpu,
     )
 
 
 def bundled_database_hint() -> str:
     """Why the bundled PostgreSQL is missing here, and what to do instead."""
-    python, sys_platform, system, machine, libc, implementation = _this_machine()
+    python, sys_platform, system, machine, libc, implementation, cpu = _this_machine()
     if pgserver_has_wheel(python, sys_platform, machine, libc, implementation):
-        reason = (
-            "the bundled PostgreSQL is not installed; install it with "
-            'pip install "agent-crashtest[local]"'
-        )
+        if pgserver_has_wheel(python, sys_platform, cpu, libc, implementation):
+            reason = (
+                "the bundled PostgreSQL is not installed; install it with "
+                'pip install "agent-crashtest[local]"'
+            )
+        else:
+            # The [local] marker sees the CPU, not this Python's build, so it left
+            # pgserver out (x64 Python on Windows on ARM, for example).
+            reason = (
+                f"the bundled PostgreSQL is not installed: pip's [local] extra sees a "
+                f"{cpu} machine and leaves it out, though this Python is built for "
+                f"{machine}; install it by hand with pip install pgserver"
+            )
     else:
         where = f"{system} {machine}"
         if sys_platform == "linux" and libc != "glibc":
@@ -111,11 +128,20 @@ def import_pgserver():
     Its runtime folder is fixed first (`ensure_runtime_dir`): pgserver checks it at
     import time, and a refused one (Codespaces, mode 0756) would fail the import.
     """
+    # Missing first, before the runtime-folder fix can print a note about a database
+    # that is not there (or fail on its behalf).
+    if importlib.util.find_spec("pgserver") is None:
+        raise BundledDatabaseUnavailable(bundled_database_hint())
     ensure_runtime_dir()
     try:
         import pgserver
     except ImportError as exc:
-        raise BundledDatabaseUnavailable(bundled_database_hint()) from exc
+        # Installed, but it or one of its own dependencies (psutil, fasteners) is broken.
+        raise BundledDatabaseUnavailable(
+            f"the bundled PostgreSQL is installed but could not be imported ({exc}); "
+            "reinstall it with pip install --force-reinstall pgserver, or use "
+            "--database-url postgresql://USER:PASSWORD@127.0.0.1:5432/crashtest"
+        ) from exc
     return pgserver
 
 

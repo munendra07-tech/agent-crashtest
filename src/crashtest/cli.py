@@ -177,20 +177,28 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if not args.database_url:
         try:
             import_pgserver()
-        except BundledDatabaseUnavailable as exc:
+        except (BundledDatabaseUnavailable, RuntimeError, OSError) as exc:
             print(f"crashtest: {exc}", file=sys.stderr)
             return 2
     print(
         f"{_postgres_line(data_dir, args.database_url)}, the sink and the MCP server...", flush=True
     )
-    # The mid-stream cut's server too, so the test controller can run that scenario.
-    with local_stack(
-        data_dir,
-        transports=(scenarios.MID_STREAM_TRANSPORT,),
-        sink_port=args.sink_port,
-        mcp_port=args.mcp_port,
-        database_url=args.database_url,
-    ) as stack:
+    with ExitStack() as cleanup:
+        try:
+            # The mid-stream cut's server too, so the controller can run that scenario.
+            stack = cleanup.enter_context(
+                local_stack(
+                    data_dir,
+                    transports=(scenarios.MID_STREAM_TRANSPORT,),
+                    sink_port=args.sink_port,
+                    mcp_port=args.mcp_port,
+                    database_url=args.database_url,
+                )
+            )
+        except (RuntimeError, OSError) as exc:
+            # An unreachable or shared --database-url, or a stack that did not start.
+            print(f"crashtest: the local stack did not start: {exc}", file=sys.stderr)
+            return 2
         _write_state(stack)
         print(
             f"\nMCP server (streamable HTTP): {stack.mcp_url}\n"
