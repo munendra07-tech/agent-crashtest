@@ -1,6 +1,6 @@
 # agent-crashtest
 
-[![CI](https://github.com/munendra07-tech/agent-crashtest/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/munendra07-tech/agent-crashtest/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/agent-crashtest)](https://pypi.org/project/agent-crashtest/) [![Release](https://img.shields.io/github/v/release/munendra07-tech/agent-crashtest)](https://github.com/munendra07-tech/agent-crashtest/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/munendra07-tech/agent-crashtest/blob/main/LICENSE) [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://github.com/munendra07-tech/agent-crashtest/blob/main/pyproject.toml)
+[![CI](https://github.com/munendra07-tech/agent-crashtest/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/munendra07-tech/agent-crashtest/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/agent-crashtest)](https://pypi.org/project/agent-crashtest/) [![Release](https://img.shields.io/github/v/release/munendra07-tech/agent-crashtest)](https://github.com/munendra07-tech/agent-crashtest/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/munendra07-tech/agent-crashtest/blob/main/LICENSE) [![Python 3.12+; bundled PostgreSQL: 3.12](https://img.shields.io/badge/python-3.12%2B%20%28bundled%20PostgreSQL%3A%203.12%29-blue.svg)](https://github.com/munendra07-tech/agent-crashtest/blob/main/pyproject.toml)
 
 **Crash-test your AI agent's tool calls.** Does your agent refund a customer twice when a tool's response is lost?
 
@@ -39,23 +39,50 @@ A lost response is ordinary: a timeout, a dropped connection, a restarted worker
 
 It opens a ready environment with agent-crashtest installed. In its terminal, run `crashtest selftest`, then `crashtest init-agent my_agent.py` to start testing your own agent. (Codespaces runs in your GitHub account and uses its free monthly hours.)
 
-Or install it locally. You need Python 3.12 or later, and no Docker. Install from PyPI:
+**Fastest path on your machine: Python 3.12, in its own environment.** On Windows (PowerShell):
 
 ```powershell
+py -3.12 -m venv .venv-crashtest
+.venv-crashtest\Scripts\activate
 pip install "agent-crashtest[local]"
+crashtest selftest
 ```
+
+On macOS or Linux:
+
+```bash
+python3.12 -m venv .venv-crashtest
+. .venv-crashtest/bin/activate
+pip install "agent-crashtest[local]"
+crashtest selftest
+```
+
+No Docker is needed. The package itself runs on Python 3.12 or later, but its bundled PostgreSQL (the `local` extra) needs **64-bit Python 3.12 on x86_64 Linux, macOS (Intel or Apple silicon) or Windows**, because the package that provides it (`pgserver`) publishes builds only for those. On Python 3.13 or later, ARM Linux or Windows on ARM, the install leaves out the bundled database. On Alpine (musl) and with 32-bit Python on Windows, pip cannot tell, and `[local]` still fails to install; install `agent-crashtest` without it. See [Common install failures](#common-install-failures).
 
 Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.com/munendra07-tech/agent-crashtest@v0.6.4"`.
 
 **Install it in its own environment**, not in your agent's project: agent-crashtest needs `mcp` 2.x, and pip will upgrade (or downgrade) packages that your project pins, which can break it. A fresh virtual environment (`python -m venv .venv-crashtest`), or `pipx install "agent-crashtest[local]"`, keeps them apart. Your agent still runs with its own Python and packages: pass `--python path/to/your/project/venv/bin/python` to `crashtest run`. If pip already changed your project's environment, reinstall your project's own requirements there (for example `pip install -r requirements.txt`).
 
-**Can't start the bundled PostgreSQL?** That happens in some sandboxes and containers, or when running as root. Use a PostgreSQL you run yourself, over TCP, instead: `pip install agent-crashtest` (the `local` extra isn't needed then), create an empty database for crashtest alone, and pass its URL to `serve`, `run` or `selftest`:
+**Can't start the bundled PostgreSQL?** That happens on a Python or machine it has no build for (see above), in some sandboxes and containers, or when running as root. Use a PostgreSQL you run yourself, over TCP, instead: `pip install agent-crashtest` (the `local` extra isn't needed then), create an empty database for crashtest alone, and pass its URL to `serve`, `run` or `selftest`:
 
 ```powershell
 crashtest selftest --database-url postgresql://USER:PASSWORD@127.0.0.1:5432/crashtest
 ```
 
 The variable `CRASHTEST_DATABASE_URL` works too. crashtest refuses a database that holds any table besides its own (`refunds`, `request_log`, `faults`), so a test refund can never land among real data. It hides the password in everything it prints, and never passes the URL to your agent.
+
+### Common install failures
+
+**`ResolutionImpossible` ... `agent-crashtest[local] 0.6.4 depends on pgserver>=0.1.4` ... `no matching distributions available for your environment: pgserver`** (0.6.4 and earlier), or, from 0.6.5, **`crashtest selftest` says "there is no bundled PostgreSQL for Python 3.13 on ..."**. The bundled PostgreSQL comes from `pgserver`, which publishes builds only for Python 3.9 to 3.12 on x86_64 Linux, macOS and 64-bit Windows. crashtest needs Python 3.12 or later, so the bundled database works only on 64-bit Python 3.12 on those machines (glibc Linux, not Alpine), and yours is not one of them. Any of these works:
+
+1. **A Python 3.12 environment**, as in the fastest path above (`py -3.12 -m venv .venv-crashtest` on Windows, `python3.12 -m venv .venv-crashtest` elsewhere). On Windows, `py --list` shows which Pythons you have (it must be the 64-bit one); 3.12 is on [python.org](https://www.python.org/downloads/).
+2. **Your own PostgreSQL**: `pip install agent-crashtest` (without `[local]`), then pass `--database-url`, as above. With Docker, for example:
+
+   ```powershell
+   docker run -d --name crashtest-pg -e POSTGRES_USER=crashtest -e POSTGRES_PASSWORD=crashtest -e POSTGRES_DB=crashtest -p 127.0.0.1:5432:5432 postgres:16
+   crashtest selftest --database-url postgresql://crashtest:crashtest@127.0.0.1:5432/crashtest
+   ```
+3. **Codespaces** (the button above): nothing to install.
 
 Before testing your agent, run `crashtest selftest`. It checks that the harness itself works on your machine, using the two example agents as controls (the unsafe one must FAIL with a duplicate in every trial, the safe one must PASS), and takes about 40 seconds:
 
@@ -285,7 +312,7 @@ The sink commits the refund and holds the response; the harness kills your agent
 - **The agent runs as a script**, once per order, with the arguments above. An agent that needs a model, credentials or a long-running process has to be wrapped in such a script.
 - **A test double, not a payment provider.** A PASS says your agent's retries are safe against this test double, a sink that enforces idempotency keys in its database; it says nothing about whether your real provider does.
 - **Repeatability, not a rate.** "5 of 5 trials" says the outcome repeated under the stated configuration (fault delay, agent timeout); it is not a probability and carries no confidence interval. An agent whose behaviour depends on timing or on a model may need more trials, or other timings.
-- **Platforms, as CI shows.** On every push CI installs the package into a fresh virtual environment (not editable), runs `crashtest selftest` and both example agents on Ubuntu, Windows and macOS (GitHub's `ubuntu-latest`, `windows-latest` and `macos-latest` runners, Python 3.12): all three passed ([run](https://github.com/munendra07-tech/agent-crashtest/actions/runs/45485719103)). The full test suite also runs in CI on all three ([run](https://github.com/munendra07-tech/agent-crashtest/actions/runs/45653846654)); on the Windows runner it runs from the runner's temp folder, because PostgreSQL's setup cannot use the checkout folder there. Other macOS versions, chips and Python versions are not tested. On Windows, `pgserver` (PostgreSQL) cannot create a data directory under a path with characters outside the system's ANSI code page; see [Run it on Windows](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/development.md#run-it-on-windows-powershell). The Action runs your agent with its own Python 3.12, which has the `mcp` client; whether packages your agent needs can be installed into that Python in an earlier step has not been tested yet.
+- **Platforms, as CI shows.** On every push CI installs the package into a fresh virtual environment (not editable), runs `crashtest selftest` and both example agents on Ubuntu, Windows and macOS (GitHub's `ubuntu-latest`, `windows-latest` and `macos-latest` runners, Python 3.12): all three passed ([run](https://github.com/munendra07-tech/agent-crashtest/actions/runs/45485719103)). The full test suite also runs in CI on all three ([run](https://github.com/munendra07-tech/agent-crashtest/actions/runs/45653846654)); on the Windows runner it runs from the runner's temp folder, because PostgreSQL's setup cannot use the checkout folder there. Other macOS versions, chips and Python versions are not tested; CI also installs the package on Python 3.13 and on ARM Linux, where the bundled PostgreSQL is left out, and checks that crashtest then asks for `--database-url`. On Windows, `pgserver` (PostgreSQL) cannot create a data directory under a path with characters outside the system's ANSI code page; see [Run it on Windows](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/development.md#run-it-on-windows-powershell). The Action runs your agent with its own Python 3.12, which has the `mcp` client; whether packages your agent needs can be installed into that Python in an earlier step has not been tested yet.
 
 ## Roadmap
 

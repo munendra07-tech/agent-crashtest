@@ -8,10 +8,12 @@ same code the Docker images run; only the way the processes are started differs.
 from __future__ import annotations
 
 import os
+import platform
 import socket
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from collections.abc import Iterable, Iterator
@@ -22,6 +24,100 @@ from pathlib import Path
 import httpx
 
 from crashtest import control_token
+
+# pgserver 0.1.4 (the latest) ships wheels only, and only for CPython 3.9-3.12 on
+# x86_64 Linux (glibc), x86_64 and arm64 macOS, and 64-bit Windows. With our
+# requires-python >= 3.12, the bundled PostgreSQL therefore exists only on Python 3.12
+# there. pyproject.toml's `local` and `dev` extras carry the same rule as an
+# environment marker, so pip skips pgserver elsewhere instead of failing the install.
+BUNDLED_PYTHON = (3, 12)
+_WHEEL_MACHINES = {
+    "linux": {"x86_64"},
+    "darwin": {"x86_64", "arm64"},
+    "win32": {"AMD64"},
+}
+
+
+class BundledDatabaseUnavailable(ImportError):
+    """The bundled PostgreSQL (pgserver) is not installed, or has no build here."""
+
+
+def pgserver_has_wheel(
+    python: tuple[int, int],
+    sys_platform: str,
+    machine: str,
+    libc: str = "glibc",
+    implementation: str = "CPython",
+) -> bool:
+    """Whether pgserver publishes a wheel for this Python and machine."""
+    if implementation != "CPython" or python != BUNDLED_PYTHON:
+        return False
+    if machine not in _WHEEL_MACHINES.get(sys_platform, set()):
+        return False
+    # Its Linux wheels are manylinux (glibc); Alpine and other musl systems have none.
+    return sys_platform != "linux" or libc == "glibc"
+
+
+# sysconfig's platform names the interpreter's own build; platform.machine() names the
+# CPU (on Windows, 32-bit Python on x64 reports AMD64), so prefer the former there.
+_WINDOWS_BUILDS = {"win-amd64": "AMD64", "win32": "x86", "win-arm64": "ARM64"}
+
+
+def _this_machine() -> tuple[tuple[int, int], str, str, str, str, str]:
+    """(Python version, sys.platform, OS name, machine, libc, implementation)."""
+    machine = platform.machine() or "an unknown machine"
+    if sys.platform == "win32":
+        machine = _WINDOWS_BUILDS.get(sysconfig.get_platform(), machine)
+    elif machine == "x86_64" and sys.maxsize <= 2**32:
+        machine = "i686"  # a 32-bit Python on a 64-bit kernel
+    libc = platform.libc_ver()[0] if sys.platform == "linux" else ""
+    return (
+        (sys.version_info.major, sys.version_info.minor),
+        sys.platform,
+        platform.system() or sys.platform,
+        machine,
+        libc,
+        platform.python_implementation(),
+    )
+
+
+def bundled_database_hint() -> str:
+    """Why the bundled PostgreSQL is missing here, and what to do instead."""
+    python, sys_platform, system, machine, libc, implementation = _this_machine()
+    if pgserver_has_wheel(python, sys_platform, machine, libc, implementation):
+        reason = (
+            "the bundled PostgreSQL is not installed; install it with "
+            'pip install "agent-crashtest[local]"'
+        )
+    else:
+        where = f"{system} {machine}"
+        if sys_platform == "linux" and libc != "glibc":
+            where += " (no glibc)"
+        name = "Python" if implementation == "CPython" else implementation
+        reason = (
+            f"there is no bundled PostgreSQL for {name} {python[0]}.{python[1]} on {where}; "
+            "it needs 64-bit CPython 3.12 on x86_64 Linux (glibc), macOS or Windows"
+        )
+    return (
+        f"{reason}. Or use a PostgreSQL you run yourself: --database-url "
+        "postgresql://USER:PASSWORD@127.0.0.1:5432/crashtest (see the README's "
+        '"Can\'t start the bundled PostgreSQL?")'
+    )
+
+
+def import_pgserver():
+    """Import pgserver, or raise BundledDatabaseUnavailable with what to do instead.
+
+    Its runtime folder is fixed first (`ensure_runtime_dir`): pgserver checks it at
+    import time, and a refused one (Codespaces, mode 0756) would fail the import.
+    """
+    ensure_runtime_dir()
+    try:
+        import pgserver
+    except ImportError as exc:
+        raise BundledDatabaseUnavailable(bundled_database_hint()) from exc
+    return pgserver
+
 
 # Transport name -> (stateless, json_response) for the MCP server.
 TRANSPORTS: dict[str, tuple[bool, bool]] = {
@@ -537,8 +633,8 @@ def local_stack(
     if database_url:
         check_dedicated_database(database_url)
     else:
-        ensure_runtime_dir()  # before the import: pgserver checks it at import time
-        import pgserver  # imported here so the Docker and external-database paths need not
+        # Imported here so the Docker and external-database paths need not have it.
+        pgserver = import_pgserver()
 
         pgdata_path = Path(pgdata or os.environ.get("CRASHTEST_PGDATA", ".pgdata")).resolve()
         pgdata_path.mkdir(parents=True, exist_ok=True)

@@ -262,6 +262,61 @@ jobs:
           test "$code" = 2
           grep -q "not dedicated to crashtest" err.txt
 
+  no-bundled-database:
+    # pgserver (the bundled PostgreSQL) has wheels only for Python 3.12 on x86_64
+    # Linux, macOS and 64-bit Windows. Elsewhere `pip install ".[local]"` must still
+    # succeed (the extra's marker skips pgserver), crashtest must say plainly why there
+    # is no bundled database (exit 2), and --database-url must work. A tester on
+    # another Python got pip's ResolutionImpossible from 0.6.4 (12 Dec 2026).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, python: "3.13", expect: "Python 3.13 on Linux x86_64"}
+          - {runner: ubuntu-24.04-arm, python: "3.12", expect: "Python 3.12 on Linux aarch64"}
+    runs-on: ${{ matrix.runner }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: crashtest
+          POSTGRES_PASSWORD: crashtest
+          POSTGRES_DB: crashtest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U crashtest" --health-interval 5s
+          --health-timeout 5s --health-retries 20
+    env:
+      DB_URL: postgresql://crashtest:crashtest@127.0.0.1:5432/crashtest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: The local extra installs, without pgserver
+        run: |
+          python -m venv "$RUNNER_TEMP/nb"
+          "$RUNNER_TEMP/nb/bin/python" -m pip install --no-cache-dir ".[local]"
+          if "$RUNNER_TEMP/nb/bin/python" -c "import pgserver" 2>/dev/null; then
+            echo "pgserver was installed where it has no wheel"; exit 1
+          fi
+      - name: selftest and serve explain the missing database (exit 2)
+        working-directory: ${{ runner.temp }}
+        run: |
+          for cmd in "selftest --trials 1" "serve"; do
+            set +e
+            "$RUNNER_TEMP/nb/bin/crashtest" $cmd > out.txt 2>&1
+            code=$?
+            set -e
+            cat out.txt
+            test "$code" = 2
+            grep -q "no bundled PostgreSQL for ${{ matrix.expect }}" out.txt
+            grep -q -- "--database-url" out.txt
+          done
+      - name: selftest over --database-url passes
+        working-directory: ${{ runner.temp }}
+        run: '"$RUNNER_TEMP/nb/bin/crashtest" selftest --trials 2 --database-url "$DB_URL"'
+
   inspector:
     # The MCP Inspector's CLI (docs/clients/mcp-inspector.md) against `crashtest serve`,
     # over Streamable HTTP and stdio, exactly as the guide shows.

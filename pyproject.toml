@@ -45,8 +45,13 @@ crashtest = "crashtest.cli:main"
 agent-crashtest = "crashtest.cli:main"
 
 [project.optional-dependencies]
-# A pip-installable PostgreSQL, so `crashtest serve` runs without Docker.
-local = ["pgserver>=0.1.4"]
+# A pip-installable PostgreSQL, so `crashtest serve` runs without Docker. pgserver
+# ships wheels only, for Python 3.12 (with our requires-python) on x86_64 Linux,
+# macOS and 64-bit Windows; elsewhere pip skips it and crashtest asks for
+# --database-url instead. Keep this marker in step with local_stack.pgserver_has_wheel.
+# Markers cannot see the libc or the interpreter's bitness, so Alpine (musl) x86_64
+# and 32-bit Python on 64-bit Windows still match and fail: install without [local].
+local = ["pgserver>=0.1.4; platform_python_implementation == 'CPython' and python_version == '3.12' and ((sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))"]
 # Experiment 006 (M5) calls the Anthropic API. Not needed for anything else.
 m5 = ["anthropic"]
 # pytest, plus a pip-installable PostgreSQL for running without Docker.
@@ -54,7 +59,7 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "pytest-cov>=5",
-    "pgserver>=0.1.4",
+    "pgserver>=0.1.4; platform_python_implementation == 'CPython' and python_version == '3.12' and ((sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
     "ruff>=0.6",
     "mypy>=1.11",
 ]

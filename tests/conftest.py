@@ -25,8 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from crashtest import control_token  # noqa: E402
 from crashtest.experiment.local_stack import (  # noqa: E402
     SERVED_TRANSPORTS,
+    BundledDatabaseUnavailable,
     Stack,
     ensure_runtime_dir,
+    import_pgserver,
     local_stack,
 )
 
@@ -56,6 +58,12 @@ def stack() -> Stack:
             control_token=os.environ.get(control_token.ENV, ""),
         )
         return
+    try:
+        import_pgserver()
+    except BundledDatabaseUnavailable as exc:
+        # Python 3.13+, ARM Linux and the like: no bundled PostgreSQL. Tests that need
+        # a stack skip; point CRASHTEST_SINK_URL/CRASHTEST_MCP_URL at a stack to run them.
+        pytest.skip(str(exc))
     # Child processes must be able to import the package too.
     src = str(Path(__file__).resolve().parents[1] / "src")
     os.environ["PYTHONPATH"] = src + os.pathsep + os.environ.get("PYTHONPATH", "")
