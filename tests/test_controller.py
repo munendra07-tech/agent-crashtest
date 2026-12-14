@@ -199,6 +199,55 @@ async def test_controller_refusals(stack):
         c.create_run(scenario="nope")
 
 
+async def test_a_refusal_reaches_the_client_and_a_crash_does_not(stack, monkeypatch):
+    """Through a real MCP client: the SDK hides every exception that is not a ToolError."""
+    c = Controller(sink_url=stack.sink_url, mcp_url=stack.mcp_url, token=stack.control_token)
+    async with Client(build_server(c)) as dev:
+        run_id = _data(await dev.call_tool("create_test_run", {"trials": 1}))["run_id"]
+
+        async def refused(tool: str, **args) -> str:
+            r = await dev.call_tool(tool, args)
+            assert r.is_error, r.content
+            return r.content[0].text
+
+        assert "unknown scenario 'nope'" in await refused("create_test_run", scenario="nope")
+        assert "no run 'run-nope'" in await refused("get_run_status", run_id="run-nope")
+        assert "trial must be" in await refused("arm_fault", run_id=run_id, trial=2)
+        assert "must be shorter than" in await refused(
+            "configure_scenario", run_id=run_id, client_timeout_s=5.0, fault_delay_s=2.0
+        )
+        assert "arm the fault" in await refused("get_test_report", run_id=run_id)
+
+        # Anything the controller did not mean to say stays inside.
+        def crash(*args):
+            raise RuntimeError("internal: postgresql://u:pw@host/db")
+
+        monkeypatch.setattr(c, "_run", crash)
+        assert "internal" not in await refused("get_run_status", run_id=run_id)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"amount_cents": 0},
+        {"amount_cents": -5, "client_timeout_s": 1.0},
+        {"client_timeout_s": -3.0},
+        {"client_timeout_s": 0.0},
+        {"client_timeout_s": 5.0, "fault_delay_s": 2.0},
+        {"client_timeout_s": 1.0, "fault_delay_s": 100.0},  # the sink holds 60 s at most
+        {"client_timeout_s": float("nan")},
+        {"fault_delay_s": float("inf")},
+    ],
+)
+def test_a_refused_configure_changes_nothing(settings):
+    c = Controller(sink_url="http://127.0.0.1:9", mcp_url="m", token="t")
+    run_id = c.create_run()["run_id"]
+    before = dict(c._run(run_id).settings)
+    with pytest.raises(ControllerError):
+        c.configure(run_id, **settings)
+    assert c._run(run_id).settings == before
+
+
 async def test_a_controller_with_a_wrong_token_cannot_arm(stack):
     c = Controller(sink_url=stack.sink_url, mcp_url=stack.mcp_url, token="wrong")
     run_id = c.create_run()["run_id"]

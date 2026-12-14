@@ -30,7 +30,7 @@ def test_a_password_never_appears_in_messages():
 def test_the_agent_never_gets_the_database_url(monkeypatch):
     """An agent that could reach the sink's database could write refunds past it."""
     env = control_token.agent_env({"CRASHTEST_DATABASE_URL": "postgresql://x", "PATH": "p"})
-    assert env == {"PATH": "p"}
+    assert {k: v for k, v in env.items() if k.upper() != "NO_PROXY"} == {"PATH": "p"}
 
 
 def test_an_unreachable_database_is_named_without_its_password():

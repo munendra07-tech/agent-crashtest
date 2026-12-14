@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
 
 import httpx
+import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
-from crashtest import cli
+from crashtest import cli, control_token
 
 
 def _truth(*amounts: int, requests: int | None = None) -> dict:
@@ -257,3 +262,72 @@ def test_run_passes_the_agent_timeout_on(monkeypatch, flags, seconds):
 def test_run_rejects_an_agent_timeout_of_zero(capsys):
     assert cli.main(["run", "refunds", "--agent", "naive", "--agent-timeout", "0"]) == 2
     assert "--agent-timeout must be more than 0" in capsys.readouterr().err
+
+
+# --- first runs (December 2026): a proxy, and a sink that is not running ------------
+
+DEAD_PROXY = "http://127.0.0.1:9"  # nothing listens there
+
+
+def _proxied_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("NO_PROXY",)}
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        env[name] = env[name.lower()] = DEAD_PROXY
+    return {**env, "PYTHONUTF8": "1"}
+
+
+CLI = [
+    sys.executable,
+    "-c",
+    "import sys; from crashtest.cli import main; sys.exit(main(sys.argv[1:]))",
+]
+
+
+def test_loopback_is_added_to_no_proxy_and_the_rest_is_kept():
+    env = {"NO_PROXY": "corp.example,localhost"}
+    control_token.bypass_proxy_for_loopback(env)
+    names = ("NO_PROXY",) if sys.platform == "win32" else ("NO_PROXY", "no_proxy")
+    for name in names:
+        assert env[name].split(",")[0] == "corp.example"
+        assert set(env[name].split(",")) == {"corp.example", "localhost", "127.0.0.1", "::1"}
+    agent = control_token.agent_env({"HTTP_PROXY": DEAD_PROXY})
+    assert "127.0.0.1" in agent["NO_PROXY"]
+
+
+def test_a_run_works_with_a_proxy_that_points_nowhere(stack, tmp_path):
+    """The harness, the stack it starts and the agent all talk to 127.0.0.1 directly."""
+    if not stack.database_url:
+        pytest.skip("an external stack gives no database URL to start a run on")
+    name = f"ct_proxy_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(stack.database_url, autocommit=True) as admin:
+        admin.execute(f'CREATE DATABASE "{name}"')
+    try:
+        done = subprocess.run(
+            [*CLI, "run", "refunds", "--agent", "stable_key", "--trials", "1",
+             "--database-url", make_conninfo(stack.database_url, dbname=name)],
+            cwd=tmp_path, env=_proxied_env(), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=300,
+        )  # fmt: skip
+    finally:
+        with psycopg.connect(stack.database_url, autocommit=True) as admin:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "PASS" in done.stdout
+
+
+def test_verdict_works_with_a_proxy_that_points_nowhere(stack):
+    done = subprocess.run(
+        [*CLI, "verdict", f"o-{uuid.uuid4()}", "--sink-url", stack.sink_url],
+        env=_proxied_env(), capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=120,
+    )  # fmt: skip
+    assert done.returncode != 2, done.stderr
+    assert "cannot reach" not in done.stderr
+
+
+@pytest.mark.parametrize("command", [["verdict", "o-1"], ["arm", "o-1"]])
+def test_without_a_running_sink_the_cli_says_to_start_serve(command, capsys, monkeypatch):
+    monkeypatch.setenv(control_token.ENV, "t")
+    assert cli.main([*command, "--sink-url", "http://127.0.0.1:9"]) == 2
+    err = capsys.readouterr().err
+    assert "cannot reach the sink" in err and "crashtest serve" in err

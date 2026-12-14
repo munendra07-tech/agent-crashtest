@@ -42,16 +42,22 @@ Install it only in **your own** client, never in the client or app whose agent y
 | Tool | What it does |
 |---|---|
 | `create_test_run` | Creates a run of `trials` trials (default 1), each with a fresh order ID, for a scenario (default `refunds`). Returns the run ID, the scenario's name and version, its settings, the order IDs and the agent-facing MCP URL |
-| `configure_scenario` | Changes the run's settings before any fault is armed: `client_timeout_s` (the timeout your agent should use), `fault_delay_s` (how long the sink holds the response; must be longer), `amount_cents` |
+| `configure_scenario` | Changes the run's settings before any fault is armed: `client_timeout_s` (the timeout your agent should use), `fault_delay_s` (how long the sink holds the response; must be longer, and at most 60), `amount_cents`. A refused change leaves every setting as it was |
 | `arm_fault` | Arms the scenario's fault for one trial's order. Then run your agent on that order |
 | `get_run_status` | Read-only: for each trial, whether its fault is armed, and the refunds and requests the sink holds now, and whether the fault fired |
 | `get_test_report` | The report, in `json`, `text`, `markdown` or `junit`, with the run ID and the scenario's name and version. Pass `agent_reports`, what your agent told its caller for each trial (`{"1": "done"}`; `done`, `unknown`, `not_done` or `none`, the default) |
 
 There is no reset or delete tool: the controller cannot erase evidence.
 
+When the controller refuses a call (an unknown run, a bad setting, calls in the wrong order), the tool result is an error that says why. An unexpected failure says only "Error executing tool ...", without internal details.
+
 ## Where the verdict comes from
 
 Only from the sink. `get_test_report` reads each trial's rows from the sink (`GET /refunds`), waits until a held response can no longer be in flight, and judges them with the same code as `crashtest run`: `crashtest.cli.judge` (the checker, `crashtest.checker`) per trial and the same summary and report formats. `agent_reports` is your statement of what the agent said. It is shown as "agent-reported (not verified)" and used only the way the [contract](contract.md) allows: it tells one correct refund apart from one the agent was unsure about, and never turns a duplicate into anything else. A regression test (`tests/test_controller.py`) runs the two example agents through the controller and through `crashtest run` and checks that the result, exit code, summary, verdicts and every observed count agree.
+
+**Refunds for other order IDs.** The report also looks at everything the sink did since the run's first fault was armed. If it was asked to refund an order that neither this run nor another run accounts for, the run is never a PASS: it is INCONCLUSIVE (exit code 3), and the report names the order IDs. That includes a call that made no new refund because its idempotency key had been used before. Another run accounts for its own armed orders: the first refund of each, and retries answered without a new refund until that run's report is given or its timeout, fault delay and 30 s more have passed. It is not a FAIL on that account, because anything on your machine can use a `crashtest serve`, so the controller cannot tell whether your agent made the call. Two things it cannot see: a call for another order **of the same run** that made no new refund looks like that trial's own retry, and the first refund of an order another run has armed looks like that run's. A trial whose own order shows a safety failure is still a FAIL. `crashtest run` starts a sink only the agent uses, so there such a refund is a FAIL.
+
+**If the sink restarts** between the first `arm_fault` and the report, the run is INCONCLUSIVE, because what it did before for other orders is no longer known; a duplicate the sink still holds is a FAIL all the same. **If its data is reset** (`POST /control/reset`), the run's own refunds may be gone too, so the run is INCONCLUSIVE whatever is left. Create a new run.
 
 ## A run, step by step
 

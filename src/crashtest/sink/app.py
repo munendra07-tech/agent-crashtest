@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import os
+import uuid
 from contextlib import asynccontextmanager
 from importlib import resources
 from typing import Annotated, Literal
@@ -67,6 +68,8 @@ async def lifespan(app: FastAPI):
     async with pool.connection() as conn:
         await conn.execute(schema)
     app.state.pool = pool
+    # Marks the refunds this process commits (see sink/schema.sql, sink_instance).
+    app.state.instance = uuid.uuid4().hex
     try:
         yield
     finally:
@@ -98,9 +101,9 @@ async def create_refund(
         row = None
         if idempotency_key is None:
             cur = await conn.execute(
-                "INSERT INTO refunds (order_id, amount_cents, request_hash) "
-                "VALUES (%s, %s, %s) RETURNING id",
-                (body.order_id, body.amount_cents, req_hash),
+                "INSERT INTO refunds (order_id, amount_cents, request_hash, sink_instance) "
+                "VALUES (%s, %s, %s, %s) RETURNING id",
+                (body.order_id, body.amount_cents, req_hash, app.state.instance),
             )
             row = await cur.fetchone()
             replayed = False
@@ -109,11 +112,18 @@ async def create_refund(
             # with this key is mid-insert, this statement waits for it to
             # commit and then inserts nothing.
             cur = await conn.execute(
-                "INSERT INTO refunds (order_id, amount_cents, idempotency_key, request_hash) "
-                "VALUES (%s, %s, %s, %s) "
+                "INSERT INTO refunds "
+                "(order_id, amount_cents, idempotency_key, request_hash, sink_instance) "
+                "VALUES (%s, %s, %s, %s, %s) "
                 "ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING "
                 "RETURNING id",
-                (body.order_id, body.amount_cents, idempotency_key, req_hash),
+                (
+                    body.order_id,
+                    body.amount_cents,
+                    idempotency_key,
+                    req_hash,
+                    app.state.instance,
+                ),
             )
             row = await cur.fetchone()
             replayed = row is None
@@ -146,9 +156,16 @@ async def create_refund(
         # results file can prove the fault fired instead of inferring it.
         await conn.execute(
             "INSERT INTO request_log "
-            "(order_id, idempotency_key, outcome, fault_applied, refund_id) "
-            "VALUES (%s, %s, %s, %s, %s)",
-            (body.order_id, idempotency_key, outcome, fault is not None, row["id"]),
+            "(order_id, idempotency_key, outcome, fault_applied, refund_id, sink_instance) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                body.order_id,
+                idempotency_key,
+                outcome,
+                fault is not None,
+                row["id"],
+                app.state.instance,
+            ),
         )
     # The transaction has committed here. Everything below happens after the
     # effect is durable, which is exactly the "lost response" window.
@@ -216,9 +233,43 @@ async def arm_fault(body: FaultRequest) -> dict:
     return {"armed": body.model_dump()}
 
 
+@app.get("/control/refunds", dependencies=[Depends(require_control_token)])
+async def list_own_rows() -> dict:
+    """Every refund this sink process committed and every request it answered, any order.
+
+    `GET /refunds` answers for one order, so it cannot show a refund made under a
+    changed order ID. Rows that another sink wrote to the same database are left out:
+    they did not come through this stack.
+    """
+    async with app.state.pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id, order_id, amount_cents, idempotency_key, created_at FROM refunds "
+            "WHERE sink_instance = %s ORDER BY id",
+            (app.state.instance,),
+        )
+        refunds = await cur.fetchall()
+        cur = await conn.execute(
+            "SELECT id, order_id, idempotency_key, outcome, received_at FROM request_log "
+            "WHERE sink_instance = %s ORDER BY id",
+            (app.state.instance,),
+        )
+        requests = await cur.fetchall()
+        cur = await conn.execute("SELECT data_generation FROM sink_meta")
+        meta = await cur.fetchone()
+    return {
+        "sink_instance": app.state.instance,
+        # Changes when the data is reset (not on a restart): see sink/schema.sql.
+        "data_generation": meta["data_generation"] if meta else "",
+        "refunds": refunds,
+        "requests": requests,
+    }
+
+
 @app.post("/control/reset", dependencies=[Depends(require_control_token)])
 async def reset() -> dict:
     """Test helper: wipe all state."""
     async with app.state.pool.connection() as conn:
         await conn.execute("TRUNCATE refunds, request_log, faults RESTART IDENTITY")
+        # Readers that saw rows before must be able to tell that they are gone.
+        await conn.execute("UPDATE sink_meta SET data_generation = %s", (uuid.uuid4().hex,))
     return {"reset": True}

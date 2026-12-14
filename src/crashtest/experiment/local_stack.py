@@ -544,7 +544,7 @@ def secure_postgres(pg, pgdata_path: Path, check_timeout_s: float = 10.0) -> str
 
 # The sink's own tables (crashtest/sink/schema.sql). An external database must hold
 # nothing else, so a test refund can never land in a real `refunds` table.
-SINK_TABLES = frozenset({"refunds", "request_log", "faults"})
+SINK_TABLES = frozenset({"refunds", "request_log", "faults", "sink_meta"})
 SINK_REFUNDS_COLUMNS = frozenset({"order_id", "amount_cents", "idempotency_key", "request_hash"})
 
 
@@ -606,7 +606,7 @@ def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> 
         shown = ", ".join(others[:5]) + (f" and {len(others) - 5} more" if len(others) > 5 else "")
         raise RuntimeError(
             f"{where} is not dedicated to crashtest: it holds other tables ({shown}). "
-            "The sink creates refunds, request_log and faults there and writes test "
+            "The sink creates refunds, request_log, faults and sink_meta there and writes test "
             "refunds into them, so give it an empty database of its own, for example "
             "CREATE DATABASE crashtest; never a database with real data"
         )
@@ -667,6 +667,8 @@ def local_stack(
         pg = _start_postgres(pgserver, pgdata_path)
         database_url = secure_postgres(pg, pgdata_path)
 
+    # This process's own requests to the stack too (its children get agent_env's).
+    control_token.bypass_proxy_for_loopback(os.environ)
     sink_port = sink_port or _free_port()
     sink_url = f"http://127.0.0.1:{sink_port}"
     token = control_token.new_token()

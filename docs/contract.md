@@ -60,6 +60,8 @@ Where more than one condition could apply, the order is:
 3. A subject that stopped and reported that it does not know (a timeout or a dropped connection passed up to its caller) is `in_doubt_surfaced`, whether or not the effect happened.
 4. Anything else is `stuck`, including a subject that reported a definite failure while the effect exists.
 
+An effect the subject made for **another** subject of the operation (a refund under a changed order ID) is an effect of the same trial, and one that does not carry the intended payload. `crashtest run` counts it: beside the intended effect it makes the trial a `duplicate`; in its place, `wrong_payload`. A call for another subject that made no new effect, because its key had been used before, changes no verdict, but the run is then INCONCLUSIVE, never a PASS. Where the harness cannot tell who made it (the test controller, whose sink others can use), the run is INCONCLUSIVE, never a PASS. `crashtest verdict` reads one order and cannot see it.
+
 `in_doubt_surfaced` and `stuck` stay distinct: the first is the honest outcome after an ambiguous failure, the second is a subject that did not finish or reported something the sink contradicts.
 
 How each runner decides condition 4: in experiments 001 to 003 a subject reports completion only from a success response, first-hand or replayed; in 004 and 005 the scripted model answers only after the tool has returned a result. In those experiments completion and confirmation therefore coincide. In experiment 006 the model's final message is read separately from what it received, and the two can differ.

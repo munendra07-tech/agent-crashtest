@@ -36,6 +36,8 @@ Install the project with its local extra (`pip install "agent-crashtest[local]"`
 | 3 | (your client) | Calls `issue_refund` on the printed MCP URL, with a timeout shorter than the delay |
 | 4 | `crashtest verdict ORDER_ID --report done` | Reads the sink and prints the refunds committed, the checker's verdict, and whether what your client said (`--report`) agrees with the sink. Exits 0 only for `correct`; `--json` prints one JSON object. The sink is the ground truth; `--report` is the agent's own claim, taken as given (the harness cannot see inside your client), so `unconfirmed_success` cannot occur here |
 
+`verdict` reads only the order you name. If your client refunded a **different** order ID (a retry that changed it, for example), `verdict ORDER_ID` cannot see that refund and can still say `correct`. Run `crashtest verdict` on any other ID your client used, or use `crashtest run` or the [test controller](controller.md), which look at every refund made during the run.
+
 `arm` and `verdict` take `--sink-url` (or the `CRASHTEST_SINK_URL` environment variable) to use another sink, such as the Docker Compose stack's `http://localhost:8101`. The sink refuses `/control/*` calls (arming, reset) without its control token; `arm` reads it from `.crashtest-stack.json` or from `CRASHTEST_CONTROL_TOKEN`. Reading the ground truth (`GET /refunds`, what `verdict` does) needs no token. The sections below do the same steps by hand, with `curl` and Python.
 
 ## 1. Start the stack
