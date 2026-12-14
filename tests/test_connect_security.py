@@ -83,7 +83,9 @@ def test_token_matching():
 
 def test_the_agent_environment_never_carries_the_token():
     env = {"PATH": "x", control_token.ENV: "t", control_token.SINK_ENV: "t"}
-    assert control_token.agent_env(env) == {"PATH": "x"}
+    got = control_token.agent_env(env)
+    # NO_PROXY: loopback added, so the agent reaches the stack past any proxy.
+    assert {k: v for k, v in got.items() if k.upper() != "NO_PROXY"} == {"PATH": "x"}
 
 
 def test_the_agent_under_test_does_not_inherit_the_token(stack, tmp_path, monkeypatch):

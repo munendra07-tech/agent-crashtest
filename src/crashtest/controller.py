@@ -26,14 +26,16 @@ agent under test: with it, the agent could arm faults and read the ground truth.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from crashtest import control_token as ct
 from crashtest import refund_run as rr
@@ -52,10 +54,16 @@ CLIENT_REPORTS = (*rr.REPORTS, "none")
 SCENARIOS = scenarios.REGISTRY
 # The sink releases a held response this long after its delay; then nothing is in flight.
 SETTLE_S = 0.5
+# The longest the sink holds a response (crashtest.sink.app.FaultRequest).
+MAX_FAULT_DELAY_S = 60
 
 
-class ControllerError(ValueError):
-    """A request the controller refuses (unknown run, bad setting, wrong order of calls)."""
+class ControllerError(ToolError, ValueError):
+    """A request the controller refuses (unknown run, bad setting, wrong order of calls).
+
+    A ToolError, because the MCP SDK passes only that one's message to the client. Any
+    other exception is a crash: the client sees "Error executing tool ..." and no detail.
+    """
 
 
 @dataclass
@@ -67,6 +75,52 @@ class ControllerRun:
     agent: str
     created_at: str
     armed: dict[int, float] = field(default_factory=dict)  # trial -> time.time() when armed
+    # The sink's refunds when the first fault was armed; later ones belong to this run,
+    # to another run, or to nobody the controller knows.
+    seen: rr.SeenRows | None = None
+    # The sink process at that time: a restarted sink does not know what came before.
+    sink_instance: str = ""
+    # The sink's data at that time: a reset deletes every row, this run's own too.
+    data_generation: str = ""
+    # The sink's rows when this run's report was last given; later ones are not this run's.
+    reported: rr.SeenRows | None = None
+
+
+# How long after its first refund a run's agent may still be retrying, beyond the fault
+# delay and the agent's timeout. A model can take a while to decide.
+RETRY_GRACE_S = 30.0
+
+
+def _accounted_for(run: ControllerRun, rows: dict[str, Any]) -> rr.SeenRows:
+    """The sink's rows that belong to `run`, so they say nothing about another run.
+
+    An order is meant to be refunded once, so that is its first refund, and the requests
+    answered without a new one (a retry with the same key) until the run's report was
+    given or its agent must be done. Anything else for the order could be another agent.
+    """
+    out: rr.SeenRows = set()
+    window = timedelta(
+        seconds=run.settings["client_timeout_s"]
+        + run.settings.get("fault_delay_s", 0.0)
+        + RETRY_GRACE_S
+    )
+    for trial in run.armed:
+        order_id = run.orders[trial - 1]
+        refunds = [r for r in rows["refunds"] if r["order_id"] == order_id]
+        if not refunds:
+            continue
+        first = min(refunds, key=lambda r: r["id"])
+        out.add(rr.row_key("refunds", first))
+        until = datetime.fromisoformat(str(first["created_at"])) + window
+        for q in rows["requests"]:
+            key = rr.row_key("requests", q)
+            if (
+                q["order_id"] == order_id
+                and datetime.fromisoformat(str(q["received_at"])) <= until
+                and (run.reported is None or key in run.reported)
+            ):
+                out.add(key)
+    return out
 
 
 class Controller:
@@ -178,21 +232,28 @@ class Controller:
         run = self._run(run_id)
         if run.armed:
             raise ControllerError("configure the scenario before arming any fault")
+        # Checked on a copy: a refused request leaves the run as it was.
+        new = dict(run.settings)
         for name, value in settings.items():
             if value is None:
                 continue
-            if name not in run.settings:
+            if name not in new:
                 raise ControllerError(f"unknown setting {name!r}")
-            run.settings[name] = type(run.settings[name])(value)
-        if (
-            "fault_delay_s" in run.settings
-            and run.settings["client_timeout_s"] >= run.settings["fault_delay_s"]
-        ):
-            raise ControllerError(
-                "client_timeout_s must be shorter than fault_delay_s, or no response is lost"
-            )
-        if run.settings["amount_cents"] <= 0:
+            if not math.isfinite(value):
+                raise ControllerError(f"{name} must be a finite number")
+            new[name] = type(new[name])(value)
+        if new["client_timeout_s"] <= 0:
+            raise ControllerError("client_timeout_s must be more than 0 seconds")
+        if "fault_delay_s" in new:
+            if new["client_timeout_s"] >= new["fault_delay_s"]:
+                raise ControllerError(
+                    "client_timeout_s must be shorter than fault_delay_s, or no response is lost"
+                )
+            if new["fault_delay_s"] > MAX_FAULT_DELAY_S:
+                raise ControllerError(f"fault_delay_s must be at most {MAX_FAULT_DELAY_S} seconds")
+        if new["amount_cents"] <= 0:
             raise ControllerError("amount_cents must be positive")
+        run.settings = new
         return self._describe(run)
 
     async def arm(self, run_id: str, trial: int) -> dict[str, Any]:
@@ -200,6 +261,11 @@ class Controller:
         order_id = self._trial(run, trial)
         if trial in run.armed:
             raise ControllerError(f"the fault for trial {trial} is already armed")
+        if run.seen is None:
+            async with self._client() as sink:
+                rows = await self._own_rows(sink)
+            run.seen, run.sink_instance = rr.seen_rows(rows), rows["sink_instance"]
+            run.data_generation = rows["data_generation"]
         if run.scenario.fault == "lost_response":
             async with self._client() as sink:
                 r = await sink.put(
@@ -230,6 +296,27 @@ class Controller:
         r = await sink.get("/refunds", params={"order_id": order_id})
         r.raise_for_status()
         return r.json()
+
+    async def _own_rows(self, sink: httpx.AsyncClient) -> dict[str, Any]:
+        r = await sink.get(rr.OWN_REFUNDS_PATH)
+        if r.status_code == 404:
+            raise ControllerError(rr.OLD_SINK)
+        r.raise_for_status()
+        return r.json()
+
+    def _unattributed(
+        self, rows: dict[str, Any], run: ControllerRun
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """What the sink did since the run's first fault that no run accounts for.
+
+        Anyone can use the sink of a `crashtest serve`, so these may or may not be the
+        agent's: the report says INCONCLUSIVE, never FAIL, on their account.
+        """
+        seen = set(run.seen or ())
+        for other in self.runs.values():
+            if other is not run:
+                seen |= _accounted_for(other, rows)
+        return rr.rows_for_other_orders(rows, seen, set(run.orders))
 
     async def status(self, run_id: str) -> dict[str, Any]:
         run = self._run(run_id)
@@ -293,6 +380,9 @@ class Controller:
                         scenario=run.scenario.name,
                     )
                 )
+            rows = await self._own_rows(sink)
+        refunds, requests = self._unattributed(rows, run)
+        run.reported = rr.seen_rows(rows)
         result = rr.summarise(
             rr.RunReport(
                 agent=run.agent,
@@ -304,6 +394,10 @@ class Controller:
                 scenario=run.scenario.name,
                 scenario_version=run.scenario.version,
                 driver="controller",
+                unattributed_refunds=refunds,
+                unattributed_requests=requests,
+                sink_restarted=rows["sink_instance"] != run.sink_instance,
+                sink_reset=rows["data_generation"] != run.data_generation,
             )
         )
         return {

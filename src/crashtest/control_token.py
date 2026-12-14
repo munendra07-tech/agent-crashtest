@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import os
 import secrets
+import sys
+from collections.abc import MutableMapping
 
 ENV = "CRASHTEST_CONTROL_TOKEN"
 SINK_ENV = "SINK_CONTROL_TOKEN"
@@ -56,15 +58,44 @@ def control_headers(sink_url: str | None = None) -> dict[str, str]:
     return headers(token_for(sink_url))
 
 
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+def bypass_proxy_for_loopback(env: MutableMapping[str, str]) -> None:
+    """Add this machine's addresses to NO_PROXY (and no_proxy), keeping what was there.
+
+    Everything crashtest talks to listens on 127.0.0.1. With HTTP_PROXY set and no
+    NO_PROXY, httpx (and so the MCP client) would send those requests to the proxy.
+
+    On POSIX both names get the same value, every host either had: urllib, which httpx
+    uses, lets no_proxy override NO_PROXY, so writing only one would drop the other's.
+    """
+    if sys.platform == "win32":  # names are case-insensitive: one entry, or a duplicate
+        names = [next((k for k in env if k.upper() == "NO_PROXY"), "NO_PROXY")]
+    else:
+        names = ["NO_PROXY", "no_proxy"]
+    hosts: list[str] = []
+    for name in names:
+        for host in env.get(name, "").split(","):
+            if (host := host.strip()) and host not in hosts:
+                hosts.append(host)
+    value = ",".join([*hosts, *(h for h in LOOPBACK if h not in hosts)])
+    for name in names:
+        env[name] = value
+
+
 def agent_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """A copy of the environment without the token, for a process under test.
 
     Also without CRASHTEST_DATABASE_URL: an agent that could reach the sink's database
-    could write refunds past the sink, and its password stays out of the agent too.
+    could write refunds past the sink, and its password stays out of the agent too. Its
+    calls to this machine bypass any proxy (see bypass_proxy_for_loopback).
     """
     source = os.environ if env is None else env
     hidden = (ENV, SINK_ENV, "CRASHTEST_DATABASE_URL")
-    return {k: v for k, v in source.items() if k not in hidden}
+    out = {k: v for k, v in source.items() if k not in hidden}
+    bypass_proxy_for_loopback(out)
+    return out
 
 
 def matches(presented: str | None, expected: str | None) -> bool:

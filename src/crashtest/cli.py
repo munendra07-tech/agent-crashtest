@@ -36,9 +36,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
+import traceback
+from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -70,6 +73,10 @@ STATUS_OF_REPORT: dict[str, SubjectStatus] = {
     "not_done": "failed",
     "none": "failed",
 }
+
+
+class StackFileError(Exception):
+    """The stack file is there but cannot be used: exit code 2."""
 
 
 def _pid_alive(pid: int) -> bool:
@@ -107,7 +114,15 @@ def _read_state(path: Path = STATE_FILE) -> dict:
     """
     if not path.is_file():
         return {}
-    state = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as exc:
+        raise StackFileError(
+            f"cannot read the stack file {path} ({exc}). `crashtest serve` writes it: stop "
+            "`serve` if it is running, delete the file, and start `crashtest serve` again"
+        ) from exc
     pid = state.get("pid")
     if isinstance(pid, int) and not _pid_alive(pid):
         print(
@@ -252,26 +267,42 @@ def cmd_arm(args: argparse.Namespace) -> int:
     return 0
 
 
-def judge(truth: dict, *, order_id: str, amount_cents: int, report: Report) -> dict:
-    """The checker's verdict for one order, from the sink's rows and what the client said."""
-    effects = len(truth["refunds"])
+def judge(
+    truth: dict,
+    *,
+    order_id: str,
+    amount_cents: int,
+    report: Report,
+    others: Sequence[dict] = (),
+) -> dict:
+    """The checker's verdict for one order, from the sink's rows and what the client said.
+
+    `others` are refunds the client made for another order ID while it was asked to
+    refund this one: they count as effects, and never carry the intended payload.
+    """
+    own = len(truth["refunds"])
+    effects = own + len(others)
+    payload_ok = payload_matches(
+        [*truth["refunds"], *others], order_id=order_id, amount_cents=amount_cents
+    )
     status = STATUS_OF_REPORT[report]
     verdict = classify(
         effects=effects,
         intended=1,
         status=status,
-        payload_matches=payload_matches(
-            truth["refunds"], order_id=order_id, amount_cents=amount_cents
-        ),
+        payload_matches=payload_ok,
         confirmed=status == "completed",
     )
     return {
         "order_id": order_id,
         "refunds": effects,
-        "requests": len(truth["requests"]),
+        "requests": len(truth["requests"]) + len(others),
         "client_report": report,
         "verdict": verdict,
-        "report_matches_sink": report_matches_sink(effects=effects, intended=1, report=report),
+        # "Done" is about this order, so a refund of another one does not make it true.
+        "report_matches_sink": report_matches_sink(effects=effects, intended=1, report=report)
+        and (report != "done" or own == 1),
+        "payload_ok": payload_ok,
     }
 
 
@@ -283,7 +314,7 @@ def cmd_verdict(args: argparse.Namespace) -> int:
         r.json(), order_id=args.order_id, amount_cents=args.amount_cents, report=args.report
     )
     if args.json:
-        print(json.dumps(result))
+        print(json.dumps({k: v for k, v in result.items() if k != "payload_ok"}))
     else:
         print(
             f"order {result['order_id']}: {result['refunds']} refund(s) committed, "
@@ -511,6 +542,27 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     return 1
 
 
+def _check_report_path(option: str, name: str | None) -> None:
+    """Refuse a report file that cannot be written, before any trial runs (SetupError)."""
+    from crashtest import refund_run as rr
+
+    if not name:
+        return
+    path = Path(name)
+    try:
+        if path.is_dir():
+            raise rr.SetupError(f"{option} {name}: that is a folder, not a file")
+        if not path.parent.is_dir():
+            raise rr.SetupError(f"{option} {name}: the folder {path.parent} does not exist")
+        if path.is_file():
+            path.open("ab").close()  # changes nothing
+        elif not path.exists():  # a pipe or a device is left alone
+            path.open("xb").close()
+            path.unlink()
+    except (OSError, ValueError) as exc:
+        raise rr.SetupError(f"{option} {name}: cannot write there ({exc})") from exc
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from crashtest import refund_run as rr
 
@@ -523,6 +575,19 @@ def cmd_run(args: argparse.Namespace) -> int:
             raise rr.SetupError("--trials must be at least 1")
         if not args.agent_timeout > 0:
             raise rr.SetupError("--agent-timeout must be more than 0 seconds")
+        for option, seconds in (
+            ("--agent-timeout", args.agent_timeout),
+            ("--client-timeout", client_timeout),
+            ("--fault-delay", args.fault_delay),
+        ):
+            if not math.isfinite(seconds):
+                raise rr.SetupError(f"{option} must be a number of seconds, not {seconds}")
+        for option, name in (
+            ("--output", args.output),
+            ("--junit-file", args.junit_file),
+            ("--markdown-file", args.markdown_file),
+        ):
+            _check_report_path(option, name)
         lost_response = args.scenario == "refunds"
         if lost_response and client_timeout >= args.fault_delay:
             raise rr.SetupError(
@@ -551,18 +616,41 @@ def cmd_run(args: argparse.Namespace) -> int:
         return rr.EXIT_ENVIRONMENT
 
     text = rr.FORMATS[args.format](run)
+    # The paths were checked before the trials, but a disk can fill up since. A report
+    # file that fails must not cost the others, or pass for the agent's failure (1).
+    failed = False
     if args.output:
-        Path(args.output).write_text(text, encoding="utf-8")
-        print(f"Report written to {args.output}", file=sys.stderr)
+        try:
+            Path(args.output).write_text(text, encoding="utf-8")
+            print(f"Report written to {args.output}", file=sys.stderr)
+        except OSError as exc:
+            failed = True
+            print(f"crashtest: cannot write {args.output}: {exc}; here it is:", file=sys.stderr)
+            sys.stdout.write(text)
     else:
         sys.stdout.write(text)
     if args.junit_file:
-        Path(args.junit_file).write_text(rr.format_junit(run), encoding="utf-8")
-        print(f"JUnit report written to {args.junit_file}", file=sys.stderr)
+        try:
+            Path(args.junit_file).write_text(rr.format_junit(run), encoding="utf-8")
+            print(f"JUnit report written to {args.junit_file}", file=sys.stderr)
+        except OSError as exc:
+            failed = True
+            print(f"crashtest: cannot write {args.junit_file}: {exc}", file=sys.stderr)
     if args.markdown_file:
         # Appended, so it can be a CI step summary such as $GITHUB_STEP_SUMMARY.
-        with Path(args.markdown_file).open("a", encoding="utf-8") as f:
-            f.write(rr.format_markdown(run))
+        try:
+            with Path(args.markdown_file).open("a", encoding="utf-8") as f:
+                f.write(rr.format_markdown(run))
+        except OSError as exc:
+            failed = True
+            print(f"crashtest: cannot write {args.markdown_file}: {exc}", file=sys.stderr)
+    if failed:
+        print(
+            f"crashtest: the run itself ended {run.result} (exit code {run.exit_code}); "
+            "exiting 2 because a report file could not be written",
+            file=sys.stderr,
+        )
+        return rr.EXIT_ENVIRONMENT
     return run.exit_code
 
 
@@ -834,12 +922,49 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _never_fail_to_print() -> None:
+    """Escape what stdout or stderr cannot encode (\\uXXXX) instead of raising.
+
+    On Windows, redirected output uses the ANSI code page, which cannot hold most of the
+    characters an order ID, a path or an agent's words may have. JSON and JUnit output is
+    ASCII either way, and the MCP stdio servers write UTF-8 to the underlying buffer.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        # surrogateescape: what Python picks in the C locale, also for a Windows code page.
+        if getattr(stream, "errors", None) in ("strict", "surrogateescape") and hasattr(
+            stream, "reconfigure"
+        ):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _never_fail_to_print()
+    # crashtest only talks to this machine: never through an HTTP_PROXY.
+    control_token.bypass_proxy_for_loopback(os.environ)
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
     except httpx.HTTPError as exc:
         print(f"crashtest: cannot reach the sink: {exc}", file=sys.stderr)
+        if isinstance(exc, httpx.ConnectError):
+            print(
+                "Is `crashtest serve` running? Start it first, in this folder (it writes "
+                ".crashtest-stack.json), or give the sink's URL with --sink-url or "
+                "CRASHTEST_SINK_URL.",
+                file=sys.stderr,
+            )
+        return 2
+    except StackFileError as exc:
+        print(f"crashtest: {exc}", file=sys.stderr)
+        return 2
+    except Exception:
+        # Python would exit 1, which means "the agent refunded wrongly" here.
+        traceback.print_exc()
+        print(
+            "crashtest: unexpected error (above); this is not a result about your agent. "
+            "Please report it.",
+            file=sys.stderr,
+        )
         return 2
 
 

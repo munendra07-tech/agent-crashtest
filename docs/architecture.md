@@ -80,10 +80,13 @@ Not in the MVP: the scoreboard site, nightly CI matrix, real-model studies, and 
 | `idempotency_key` | Nullable; unique where not null |
 | `request_hash` | SHA-256 of the canonical payload, for the replay check |
 | `created_at` | Start time of the transaction that committed the row |
+| `sink_instance` | Which sink process committed the row; tells a run's refunds from another sink's on the same database. Null for rows written before the column existed |
 
-`request_log` — one row per request that reached a decision, with `outcome` of `created`, `replayed` or `conflict`, and `fault_applied`. A request rejected by validation is not logged.
+`request_log` — one row per request that reached a decision, with `outcome` of `created`, `replayed` or `conflict`, `fault_applied`, and `sink_instance` as above. A request rejected by validation is not logged.
 
 `faults` — armed faults: `order_id`, `mode`, `delay_s`, `remaining`. `remaining` counts effect-creating requests still to be delayed.
+
+`sink_meta` — one row: `data_generation`, which `POST /control/reset` changes and a restart keeps, so the test controller can tell that the rows it read before are gone.
 
 ## 5. Interfaces
 
@@ -91,8 +94,9 @@ Not in the MVP: the scoreboard site, nightly CI matrix, real-model studies, and 
 |---|---|---|
 | Sink | `POST /refunds` | Perform a refund. Optional `Idempotency-Key` header. Returns `refund_id` and `replayed`. |
 | Sink | `GET /refunds?order_id=` | Effects and requests recorded for one order. |
+| Sink | `GET /control/refunds` | Every refund this sink process committed and every request it answered, for any order ID (what shows a call under a changed ID). Requires the control token. |
 | Sink | `PUT /control/faults` | Arm a fault for one order. Requires the control token. |
-| Sink | `POST /control/reset` | Wipe all state (test helper). Requires the control token. |
+| Sink | `POST /control/reset` | Wipe all state (test helper), and change `sink_meta.data_generation`, so a reader can tell. Requires the control token. |
 | Sink | `GET /health` | Liveness, including a database round trip. |
 | MCP server | tool `issue_refund(order_id, amount_cents, idempotency_key?)` | The side-effecting tool under test. |
 | MCP server | tool `check_refund_status(order_id)` | Read-only: whether a refund exists for the order. |

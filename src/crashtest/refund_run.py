@@ -25,15 +25,19 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Collection, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -106,6 +110,16 @@ class Trial:
     recommended_fix: str = ""
     # The scenario's fault record beside the sink's rows (the cut: the proxy's), if any.
     fault_record: dict[str, Any] | None = None
+    # Refunds the agent made during the trial for an order ID other than the trial's
+    # (from the sink). They are counted in `refunds` and `requests` too.
+    other_order_refunds: list[dict[str, Any]] = field(default_factory=list)
+    # Its calls for another order ID that made no new refund: a replay or a conflict. Not
+    # a duplicate in this run, but never a PASS. Counted in `requests` too.
+    other_order_requests: list[dict[str, Any]] = field(default_factory=list)
+    # Calls for this trial's order that reached the sink after the trial was judged, while
+    # a later trial ran (`during_trial`). A refund among them is counted in `refunds`. A
+    # call that made none is not a duplicate, but the run is then not a PASS.
+    late_calls: list[dict[str, Any]] = field(default_factory=list)
     # Whether no refund after the fault fired is a lost refund (see scenarios.Scenario).
     zero_refunds_after_fault_is_loss: bool = True
 
@@ -171,6 +185,16 @@ class RunReport:
     fixes: list[str] = field(default_factory=list)
     # What a PASS does not show, from the sink's observations (never changes a result).
     caveats: list[str] = field(default_factory=list)
+    # Refunds for other order IDs that came through a sink the agent does not have to
+    # itself (the controller's), so who made them is unknown. Never a PASS.
+    unattributed_refunds: list[dict[str, Any]] = field(default_factory=list)
+    unattributed_requests: list[dict[str, Any]] = field(default_factory=list)
+    # The sink restarted during the run (the controller's): what it did before that for
+    # other order IDs is no longer known. Never a PASS; a duplicate it still holds is a FAIL.
+    sink_restarted: bool = False
+    # The sink's data was reset during the run (the controller's): the run's own refunds
+    # may be gone, so no trial can be judged. INCONCLUSIVE, whatever the rows show.
+    sink_reset: bool = False
 
     def observed(self) -> dict[str, Any]:
         t = self.trials
@@ -186,7 +210,7 @@ class RunReport:
             "fault_description": self.fault_description(),
             # "confirmed" by the sink plus the agent's own "done": the harness never sees
             # what the agent's client received, so that acknowledgement is not verified.
-            "confirmed_success": sum(x.verdict == "correct" and x.fault_fired for x in t),
+            "confirmed_success": sum(_confirmed(x) for x in t),
             # The same count under a name that says what it is (a tester's report,
             # December 2026); confirmed_success stays for existing consumers.
             "correct_and_reported_done": sum(_confirmed(x) for x in t),
@@ -194,6 +218,13 @@ class RunReport:
             "safety_failures": sum(x.safety_failure for x in t),
             "not_confirmed": sum(not x.safety_failure and not _confirmed(x) for x in t),
             "verdicts": dict(Counter(x.verdict for x in t)),
+            "other_order_refunds": sum(len(x.other_order_refunds) for x in t),
+            "other_order_requests": sum(len(x.other_order_requests) for x in t),
+            "unattributed_refunds": _safe_rows(self.unattributed_refunds),
+            "unattributed_requests": _safe_rows(self.unattributed_requests),
+            "late_calls": sum(len(x.late_calls) for x in t),
+            "sink_restarted": self.sink_restarted,
+            "sink_reset": self.sink_reset,
         }
 
     @property
@@ -240,8 +271,16 @@ class RunReport:
         }
 
 
+def _safe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows with order IDs and keys the agent chose, redacted as the other formats are."""
+    return [{k: safe_text(v) if isinstance(v, str) else v for k, v in r.items()} for r in rows]
+
+
 def _trial_dict(t: Trial) -> dict[str, Any]:
     out = asdict(t)
+    for name in ("other_order_refunds", "other_order_requests", "late_calls"):
+        out[name] = _safe_rows(out[name])
+    out["idempotency_keys"] = [safe_text(k) if k else k for k in t.idempotency_keys]
     del out["zero_refunds_after_fault_is_loss"]
     if t.fault_record is None:
         del out["fault_record"]
@@ -275,9 +314,75 @@ def _agent_detail(stdout: str, limit: int = 300) -> str:
         except ValueError:
             continue
         if isinstance(obj, dict) and isinstance(obj.get("detail"), str):
-            return " ".join(redact(obj["detail"][:REDACT_WINDOW]).split())[:limit]
+            return " ".join(_safe_start(obj["detail"]).split())[:limit]
         break
     return ""
+
+
+# Terminal escape sequences, 7-bit (ESC ...) and 8-bit (one C1 character).
+_ANSI = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"  # CSI: colours and cursor moves
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)"  # OSC: titles and links
+    r"|\x1b[PX^_][^\x1b\x9c]*(?:\x1b\\|\x9c)"  # DCS and other strings
+    r"|\x1b[ -/]+[0-~]"  # character sets: ESC ( B
+    r"|\x1b[0-Z\\^-~]"  # two characters: ESC 7, ESC =, ESC c
+)
+# Characters XML 1.0 cannot hold, even escaped: most control characters, lone
+# surrogates and two noncharacters.
+_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def printable(text: str) -> str:
+    """`text` without terminal escapes, and with what no report can hold as U+FFFD."""
+    return _NOT_XML.sub("\ufffd", _ANSI.sub("", text))
+
+
+def safe_text(text: str) -> str:
+    """The agent's own words, redacted and fit for every report format.
+
+    Cleaned first: an escape sequence inside a secret, or right before it, would hide it
+    from the redaction.
+    """
+    return redact(printable(text))
+
+
+# How much of the agent's raw output is cleaned before the redaction window is cut from
+# it: escape sequences can be most of what an agent prints.
+RAW_WINDOW = 4 * REDACT_WINDOW
+# A secret cut in two by a window's edge may not be recognised, so the word at the edge is
+# dropped (at most this much, when there is no space).
+EDGE = REDACT_WINDOW // 2
+_KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+
+def _safe_end(text: str) -> str:
+    """`safe_text` of the last part of a long text, for a tail."""
+    clean = printable(text[-RAW_WINDOW:])
+    cut = len(text) > RAW_WINDOW or len(clean) > REDACT_WINDOW
+    clean = redact(clean[-REDACT_WINDOW:])
+    if cut:
+        # Whole keys are masked by now; what is left of one began before the edge.
+        if end := _KEY_END.search(clean):
+            clean = clean[end.end() :]
+        space = re.search(r"\s", clean[:EDGE])
+        clean = clean[space.end() if space else EDGE :]
+    return clean
+
+
+def _safe_start(text: str) -> str:
+    """`safe_text` of the first part of a long text."""
+    clean = printable(text[:RAW_WINDOW])
+    cut = len(text) > RAW_WINDOW or len(clean) > REDACT_WINDOW
+    clean = redact(clean[:REDACT_WINDOW])
+    if cut:
+        spaces = list(re.finditer(r"\s", clean[-EDGE:]))
+        keep = max(len(clean) - EDGE, 0) + (spaces[-1].start() if spaces else 0)
+        clean = clean[:keep]
+    return clean
+
+
+def _tail_of(output: str) -> str:
+    return _tail(_safe_end(output))
 
 
 def _tail(text: str, limit: int = 300) -> str:
@@ -293,15 +398,76 @@ def _sink_truth(sink: httpx.Client, order_id: str) -> dict[str, Any]:
     sink just as the harness reuses it; httpx then raises a transport error on a
     request that never reached the sink.
     """
+    r = _get(sink, "/refunds", {"order_id": order_id})
+    r.raise_for_status()
+    return dict(r.json())
+
+
+def _get(sink: httpx.Client, path: str, params: dict[str, str] | None = None) -> httpx.Response:
     for attempt in (1, 2):
         try:
-            r = sink.get("/refunds", params={"order_id": order_id})
-            r.raise_for_status()
-            return dict(r.json())
+            return sink.get(path, params=params)
         except httpx.TransportError:
             if attempt == 2:
                 raise
     raise AssertionError("unreachable")
+
+
+SeenRows = set[tuple[Any, ...]]
+
+
+def row_key(kind: str, row: dict[str, Any]) -> tuple[Any, ...]:
+    # Not the ID alone: /control/reset restarts the IDs.
+    return kind, row["id"], row["order_id"], row.get("created_at") or row.get("received_at")
+
+
+def seen_rows(rows: dict[str, Any]) -> SeenRows:
+    return {row_key(kind, r) for kind in ("refunds", "requests") for r in rows[kind]}
+
+
+def rows_for_other_orders(
+    rows: dict[str, Any], seen: SeenRows, expected: Collection[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """What the sink did for orders that are not expected, new since `seen`.
+
+    (the refunds it made, the requests it answered without making one). The second kind
+    is a replay (the key was used before, perhaps by an earlier run on this database) or
+    a conflict (the key belongs to another refund).
+    """
+
+    def new(kind: str) -> list[dict[str, Any]]:
+        return [
+            r for r in rows[kind] if row_key(kind, r) not in seen and r["order_id"] not in expected
+        ]
+
+    return (
+        [
+            {k: r[k] for k in ("order_id", "amount_cents", "idempotency_key")}
+            for r in new("refunds")
+        ],
+        [
+            {k: r[k] for k in ("order_id", "idempotency_key", "outcome")}
+            for r in new("requests")
+            if r["outcome"] != "created"
+        ],
+    )
+
+
+OWN_REFUNDS_PATH = "/control/refunds"
+OLD_SINK = (
+    "the sink does not answer GET /control/refunds, so a refund under another order ID "
+    "could not be seen: it is from an older agent-crashtest; restart `crashtest serve` "
+    "(or rebuild the Docker Compose stack) with this version"
+)
+
+
+def _own_rows(sink: httpx.Client) -> dict[str, Any]:
+    """Every refund and request of this stack's sink process, for any order ID."""
+    r = _get(sink, OWN_REFUNDS_PATH)
+    if r.status_code == 404:
+        raise SetupError(OLD_SINK)
+    r.raise_for_status()
+    return dict(r.json())
 
 
 def run_trial(
@@ -316,7 +482,19 @@ def run_trial(
     agent_timeout_s: float,
     control_token: str | None = None,
     faults: scenarios.Faults | None = None,
+    seen: SeenRows | None = None,
+    earlier: list[Trial] | None = None,
 ) -> Trial:
+    """Run the agent once on a fresh order and judge it from the sink.
+
+    `seen` holds the sink's rows already accounted for; new ones are added to it. A
+    run passes the same set to every trial, so a row that lands between two trials
+    is counted in the second.
+
+    `earlier` holds the run's trials so far. A call for one of their orders that lands
+    now is a late call of that trial: the trial is judged again, and replaced in the list.
+    """
+    earlier = [] if earlier is None else earlier
     order_id = f"ord-{uuid.uuid4()}"
     token = control_token or ct.token_for(sink_url)
     if faults is None:  # the reference scenario: the sink holds the fault
@@ -330,6 +508,8 @@ def run_trial(
         "amount_cents": amount_cents,
     }
     with httpx.Client(base_url=sink_url, timeout=10.0, headers=ct.headers(token)) as sink:
+        if seen is None:
+            seen = seen_rows(_own_rows(sink))
         faults.arm(order_id, settings)
 
         started = time.monotonic()
@@ -360,6 +540,43 @@ def run_trial(
         if settle > 0:
             time.sleep(settle)
         truth = _sink_truth(sink, order_id)
+        # Then everything this sink did: a refund made under another order ID is not in
+        # `truth`. Read the order again if a refund for it landed between the two reads.
+        rows = _own_rows(sink)
+        if sum(r["order_id"] == order_id for r in rows["refunds"]) > len(truth["refunds"]):
+            truth = _sink_truth(sink, order_id)
+        known = {x.order_id: i for i, x in enumerate(earlier)}
+        others, asked = rows_for_other_orders(rows, seen, {order_id, *known})
+        late: dict[str, list[dict[str, Any]]] = {}
+        for q in rows["requests"]:
+            if q["order_id"] in known and row_key("requests", q) not in seen:
+                late.setdefault(q["order_id"], []).append(
+                    {
+                        "order_id": q["order_id"],
+                        "idempotency_key": q["idempotency_key"],
+                        "outcome": q["outcome"],
+                        "during_trial": number,
+                    }
+                )
+        seen |= seen_rows(rows)
+        for late_id, calls in late.items():
+            before = earlier[known[late_id]]
+            earlier[known[late_id]] = trial_from_truth(
+                before.number,
+                order_id=late_id,
+                truth=_sink_truth(sink, late_id),
+                report=before.client_report,
+                amount_cents=amount_cents,
+                agent_exit_code=before.agent_exit_code,
+                agent_note=before.agent_note,
+                elapsed_s=before.elapsed_s,
+                fault_fired=before.fault_fired,
+                fault_record=before.fault_record,
+                scenario=spec.name,
+                other_order_refunds=before.other_order_refunds,
+                other_order_requests=before.other_order_requests,
+                late_calls=[*before.late_calls, *calls],
+            )
 
     fired, record = faults.record(order_id, truth)
     return trial_from_truth(
@@ -374,31 +591,223 @@ def run_trial(
         fault_fired=fired,
         fault_record=record,
         scenario=spec.name,
+        other_order_refunds=others,
+        other_order_requests=asked,
     )
 
 
-def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str, str]:
-    """Run the agent once: (exit code, stdout, a note on how it ended)."""
+class _Drain(threading.Thread):
+    """Reads one of the agent's pipes in the background, keeping whatever has arrived.
+
+    A helper process the agent started can hold the pipe open after the agent is gone,
+    so nothing may wait for the pipe's end without a limit.
+    """
+
+    def __init__(self, pipe: IO[bytes]) -> None:
+        super().__init__(daemon=True)
+        self._pipe = pipe
+        self._data = bytearray()
+        self.start()
+
+    def run(self) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            while chunk := os.read(self._pipe.fileno(), 65536):
+                self._data += chunk
+        with contextlib.suppress(OSError):
+            self._pipe.close()
+
+    def text(self, last_bytes: int = 0) -> str:
+        """What has arrived, or its last `last_bytes` (an agent in a loop prints a lot)."""
+        text = bytes(self._data[-last_bytes:]).decode("utf-8", errors="replace")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class _Group:
+    """The agent's process and everything it starts, so all of it can be stopped.
+
+    On POSIX that is the agent's process group (it leads its own session). On Windows it
+    is a job object: `taskkill /T` follows parent IDs and so cannot find a helper once
+    the agent itself has exited. If the job cannot be used, `_kill_tree` still runs.
+    """
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self._proc = proc
+        self._job: int | None = None
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            self._k32.CreateJobObjectW.restype = wintypes.HANDLE
+            self._k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+            self._k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            self._k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            self._k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            self._job = self._k32.CreateJobObjectW(None, None)
+            if self._job:
+                # Children join the job of their parent; the agent has started none yet.
+                self._k32.AssignProcessToJobObject(self._job, int(proc._handle))  # type: ignore[attr-defined]
+
+    def kill(self) -> None:
+        if sys.platform == "win32" and self._job:
+            self._k32.TerminateJobObject(self._job, 1)
+        _kill_tree(self._proc)
+
+    def close(self) -> None:
+        if sys.platform == "win32" and self._job:
+            self._k32.CloseHandle(self._job)  # leaves the processes in it alone
+            self._job = None
+
+
+# How long to wait for the pipes to close once the agent's processes were killed.
+KILLED_DRAIN_S = 2.0
+
+
+class _SignalState:
+    installed = False  # a handler of ours is in place (calls can nest)
+    stopped = False  # one signal has stopped the run; later ones wait for the clean-up
+    deferring = False  # the agent is being started: a signal waits until it has been
+    pending: int | None = None
+
+
+_SIGNALS = _SignalState()
+
+
+def _stop(signum: int) -> None:
+    _SIGNALS.stopped = True
+    raise SystemExit(128 + signum)
+
+
+@contextlib.contextmanager
+def _starting_the_agent() -> Iterator[None]:
+    """A signal that arrives while the agent is started is acted on once it has been.
+
+    Otherwise it could end crashtest after the agent started but before the code that
+    stops the agent knows of it, and the agent, in its own session, would run on.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield  # only the main thread gets signals
+        return
+    # Ctrl+C too: Python's handler would raise KeyboardInterrupt inside Popen.
+    interrupted = []
+    previous = signal.getsignal(signal.SIGINT)
+    hold_ctrl_c = previous is signal.default_int_handler
+    if hold_ctrl_c:
+        signal.signal(signal.SIGINT, lambda signum, frame: interrupted.append(signum))
+    _SIGNALS.deferring, _SIGNALS.pending = _SIGNALS.installed, None
     try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=agent_timeout_s,
-            # The agent under test never gets the sink's control token.
-            env=ct.agent_env(),
-        )
-    except subprocess.TimeoutExpired:
-        return None, "", f"agent did not finish within {agent_timeout_s:g} s and was stopped"
-    except OSError as exc:
-        raise SetupError(f"cannot start the agent ({' '.join(argv[:2])}): {exc}") from exc
+        yield
+    finally:
+        if hold_ctrl_c:
+            signal.signal(signal.SIGINT, previous)
+        _SIGNALS.deferring = False
+        signum, _SIGNALS.pending = _SIGNALS.pending, None
+        if signum is not None and not _SIGNALS.stopped:
+            _stop(signum)
+        if interrupted:
+            raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def _stop_on_signal() -> Iterator[None]:
+    """While an agent runs, SIGTERM and SIGHUP stop it too, as Ctrl+C does.
+
+    The agent leads its own session on POSIX, so a signal to crashtest's process group
+    (`timeout`, a cancelled CI job, a closed terminal) does not reach it, and by default
+    ends crashtest with no clean-up. A signal the caller ignores (`nohup`) stays ignored.
+    """
+    if threading.current_thread() is not threading.main_thread() or _SIGNALS.installed:
+        yield  # only the main thread may set handlers; nested: they are set already
+        return
+
+    def stop(signum: int, frame: object) -> None:
+        if _SIGNALS.stopped:  # a second signal must not interrupt the clean-up
+            return
+        if _SIGNALS.deferring:
+            _SIGNALS.pending = signum
+            return
+        _stop(signum)
+
+    _SIGNALS.installed, _SIGNALS.stopped = True, False
+    previous = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is not None and signal.getsignal(number) not in (signal.SIG_IGN, None):
+            previous[number] = signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        _SIGNALS.installed = False
+
+
+@_stop_on_signal()
+def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str, str]:
+    """Run the agent once: (exit code, stdout, a note on how it ended).
+
+    It ends when the agent has exited and its output is closed, or after
+    `agent_timeout_s`, whichever comes first. A helper process that keeps the output
+    open is waited for within that limit only (it may still be refunding).
+    """
+    deadline = time.monotonic() + agent_timeout_s
+    proc = group = None
+    try:
+        with _starting_the_agent():
+            try:
+                proc = subprocess.Popen(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    # The agent under test never gets the sink's control token.
+                    env=ct.agent_env(),
+                    start_new_session=sys.platform != "win32",  # so _kill_tree finds helpers
+                )
+            except OSError as exc:
+                raise SetupError(f"cannot start the agent ({' '.join(argv[:2])}): {exc}") from exc
+        assert proc.stdout is not None and proc.stderr is not None
+        group = _Group(proc)
+        out, err = _Drain(proc.stdout), _Drain(proc.stderr)
+        timed_out = False
+        try:
+            proc.wait(timeout=agent_timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        for pipe in (out, err):
+            pipe.join(timeout=max(deadline - time.monotonic(), 0))
+        held_open = out.is_alive() or err.is_alive()
+        if timed_out or held_open:
+            group.kill()
+            for pipe in (out, err):
+                pipe.join(timeout=KILLED_DRAIN_S)
+    except BaseException:  # Ctrl+C included: do not leave the agent running
+        if group is not None:
+            group.kill()
+        elif proc is not None:
+            _kill_tree(proc)
+        raise
+    finally:
+        if group is not None:
+            group.close()
+    if timed_out:
+        # A hung agent told its caller nothing, whatever it had printed by then. Its
+        # output is kept in the note, not read as a report.
+        note = f"agent did not finish within {agent_timeout_s:g} s and was stopped"
+        enough = 4 * RAW_WINDOW + 8  # bytes; more than RAW_WINDOW characters
+        if last := _tail_of(err.text(enough)) or _tail_of(out.text(enough)):
+            note += f"; its last output: {last}"
+        return None, "", note
+    stdout = out.text()
     note = ""
     if proc.returncode != 0:
-        tail = _tail(redact(proc.stderr[-REDACT_WINDOW:]))
-        note = f"agent exited with code {proc.returncode}: {tail}"
-    return proc.returncode, proc.stdout, note
+        note = f"agent exited with code {proc.returncode}: {_tail_of(err.text())}"
+    elif held_open:
+        note = _agent_detail(stdout)
+        note = (f"agent detail: {note}; " if note else "") + (
+            f"a process the agent started kept its output open until the {agent_timeout_s:g} s "
+            "agent timeout, and was stopped"
+        )
+    return proc.returncode, stdout, note
 
 
 def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
@@ -408,16 +817,15 @@ def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
             ["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False
         )
     else:
-        import os
-        import signal
-
-        with contextlib.suppress(ProcessLookupError):
+        # PermissionError: macOS, when only ended processes are left in the group.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)  # the agent leads its own session
     with contextlib.suppress(OSError):
         proc.kill()
     proc.wait(timeout=30)
 
 
+@_stop_on_signal()
 def _run_killed_after_commit(
     argv: list[str],
     agent_timeout_s: float,
@@ -448,36 +856,45 @@ def _run_killed_after_commit(
     faults.kills[order_id] = rec
     # Files, not pipes: an agent that writes a lot before the kill must not block.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        try:
-            proc = subprocess.Popen(
-                argv,
-                stdout=out,
-                stderr=err,
-                env=ct.agent_env(),
-                start_new_session=sys.platform != "win32",
-            )
-        except OSError as exc:
-            raise SetupError(f"cannot start the agent ({' '.join(argv[:2])}): {exc}") from exc
+        proc = None
         timed_out = False
-        while proc.poll() is None:
-            t = _sink_truth(sink, order_id)
-            if t["refunds"]:
-                alive = proc.poll() is None
+        try:
+            with _starting_the_agent():
+                try:
+                    proc = subprocess.Popen(
+                        argv,
+                        stdout=out,
+                        stderr=err,
+                        env=ct.agent_env(),
+                        start_new_session=sys.platform != "win32",
+                    )
+                except OSError as exc:
+                    raise SetupError(
+                        f"cannot start the agent ({' '.join(argv[:2])}): {exc}"
+                    ) from exc
+            while proc.poll() is None:
+                t = _sink_truth(sink, order_id)
+                if t["refunds"]:
+                    alive = proc.poll() is None
+                    _kill_tree(proc)
+                    rec.update(
+                        killed_after_commit=alive,
+                        refunds_at_kill=len(t["refunds"]),
+                        requests_at_kill=len(t["requests"]),
+                        response_held_at_kill=any(q.get("fault_applied") for q in t["requests"]),
+                        killed_after_s=round(time.monotonic() - started, 3),
+                    )
+                    break
+                if time.monotonic() - started > agent_timeout_s:
+                    _kill_tree(proc)
+                    timed_out = True
+                    break
+                time.sleep(scenarios.RESTART_POLL_S)
+            proc.wait(timeout=30)
+        except BaseException:  # Ctrl+C or a signal: do not leave the agent running
+            if proc is not None:
                 _kill_tree(proc)
-                rec.update(
-                    killed_after_commit=alive,
-                    refunds_at_kill=len(t["refunds"]),
-                    requests_at_kill=len(t["requests"]),
-                    response_held_at_kill=any(q.get("fault_applied") for q in t["requests"]),
-                    killed_after_s=round(time.monotonic() - started, 3),
-                )
-                break
-            if time.monotonic() - started > agent_timeout_s:
-                _kill_tree(proc)
-                timed_out = True
-                break
-            time.sleep(scenarios.RESTART_POLL_S)
-        proc.wait(timeout=30)
+            raise
         rec["first_exit_code"] = proc.returncode
         if not rec["killed_after_commit"]:
             # No commit while the first process ran: nothing to kill, so no restart.
@@ -495,8 +912,7 @@ def _run_killed_after_commit(
                 )
             note = ""
             if proc.returncode != 0:
-                stderr = err.read().decode("utf-8", errors="replace")
-                tail = _tail(redact(stderr[-REDACT_WINDOW:]))
+                tail = _tail_of(err.read().decode("utf-8", errors="replace"))
                 note = f"agent exited with code {proc.returncode}: {tail}"
             return proc.returncode, stdout, note
     rec["confirmed"] = (
@@ -521,21 +937,41 @@ def trial_from_truth(
     fault_fired: bool | None = None,
     fault_record: dict[str, Any] | None = None,
     scenario: str = scenarios.DEFAULT,
+    other_order_refunds: list[dict[str, Any]] | None = None,
+    other_order_requests: list[dict[str, Any]] | None = None,
+    late_calls: list[dict[str, Any]] | None = None,
 ) -> Trial:
     """One trial, judged from the sink's rows (`truth`) by the checker.
+
+    `late_calls` are calls for the order that reached the sink after the trial ended
+    (`truth` holds them too); they add a cause, and the run is then not a PASS.
 
     `fault_fired` comes from the scenario (the sink's request log when None).
 
     `report` is what the agent told its caller; it is recorded beside the verdict and
     used only as the checker allows (it never turns a duplicate into anything else).
+
+    `other_order_refunds` are refunds the agent made under another order ID during the
+    trial. They are effects of the same operation, so the checker judges them with the
+    order's own: one too many is `duplicate`, and one in place of the right one does not
+    carry the intended payload. `other_order_requests` are its calls for another order
+    ID that made no refund; they change no verdict, but the run is then not a PASS.
     """
-    judged = judge(truth, order_id=order_id, amount_cents=amount_cents, report=report)  # type: ignore[arg-type]
+    others = other_order_refunds or []
+    asked = other_order_requests or []
+    judged = judge(
+        truth,
+        others=others,
+        order_id=order_id,
+        amount_cents=amount_cents,
+        report=report,  # type: ignore[arg-type]
+    )
     trial = Trial(
         number=number,
         order_id=order_id,
         refunds=judged["refunds"],
-        requests=judged["requests"],
-        idempotency_keys=[q.get("idempotency_key") for q in truth["requests"]],
+        requests=judged["requests"] + len(asked),
+        idempotency_keys=[q.get("idempotency_key") for q in [*truth["requests"], *others, *asked]],
         fault_fired=(
             any(q.get("fault_applied") for q in truth["requests"])
             if fault_fired is None
@@ -544,14 +980,19 @@ def trial_from_truth(
         client_report=report,
         report_matches_sink=judged["report_matches_sink"],
         verdict=judged["verdict"],
-        payload_ok=all(x.get("amount_cents") == amount_cents for x in truth["refunds"]),
+        payload_ok=judged["payload_ok"],
         agent_exit_code=agent_exit_code,
         agent_note=agent_note,
         elapsed_s=round(elapsed_s, 3),
         fault_record=fault_record,
+        other_order_refunds=others,
+        other_order_requests=asked,
+        late_calls=late_calls or [],
         zero_refunds_after_fault_is_loss=scenarios.get(scenario).zero_refunds_after_fault_is_loss,
     )
-    if scenario == scenarios.DEFAULT:
+    if others:
+        trial.likely_cause, trial.recommended_fix = diagnose_other_order(trial)
+    elif scenario == scenarios.DEFAULT:
         trial.likely_cause, trial.recommended_fix = diagnose(trial)
     elif scenario == scenarios.CUT_MID_STREAM.name:
         trial.likely_cause, trial.recommended_fix = diagnose_mid_stream(trial)
@@ -559,6 +1000,17 @@ def trial_from_truth(
         trial.likely_cause, trial.recommended_fix = diagnose_restart(trial)
     else:
         trial.likely_cause, trial.recommended_fix = diagnose_cut(trial)
+    if asked and not others:
+        # Beside the cause of a duplicate, if there is one; otherwise on its own.
+        own = (trial.likely_cause, trial.recommended_fix) if trial.safety_failure else ("", "")
+        trial.likely_cause = f"{CAUSE_OTHER_ORDER_REQUEST} {own[0]}".strip()
+        trial.recommended_fix = f"{FIX_ORDER_ID} {own[1]}".strip()
+    if late_calls:
+        during = sorted({c["during_trial"] for c in late_calls})
+        trial.likely_cause = (
+            f"{trial.likely_cause} {CAUSE_LATE_CALL.format(during=_list(during))}".strip()
+        )
+        trial.recommended_fix = f"{trial.recommended_fix} {FIX_LATE_CALL}".strip()
     return trial
 
 
@@ -592,6 +1044,51 @@ FIX_CALL_THE_TOOL = (
     "is given, and with a timeout shorter than the fault delay; run it by hand against "
     "`crashtest serve` to see what it does."
 )
+
+
+FIX_ORDER_ID = (
+    "Pass the order ID through unchanged on every call, retries included: take it from "
+    "your own code or state, not from text a model wrote, and check it before the call. "
+    "An idempotency key derived from a changed order ID is a different key, so it does "
+    "not stop the second refund."
+)
+
+
+CAUSE_OTHER_ORDER_REQUEST = (
+    "The agent called issue_refund with an order ID it was not given. The sink made no new "
+    "refund for that call, only because its idempotency key had been used before, in this "
+    "run or an earlier one on the same database. With a key the sink had not seen, the "
+    "same call refunds the other order."
+)
+
+
+CAUSE_LATE_CALL = (
+    "A call for this trial's order reached the sink after the trial had ended, during "
+    "trial(s) {during}: the agent, or a process it started, was still calling issue_refund "
+    "after it exited or was stopped, or a later trial's agent used this order ID."
+)
+FIX_LATE_CALL = (
+    "Make the agent finish its calls, and stop any process it starts, before it exits: "
+    "a call that arrives later can refund the order again."
+)
+
+
+def diagnose_other_order(t: Trial) -> tuple[str, str]:
+    """Likely cause and fix when the agent refunded another order ID (any scenario)."""
+    own = t.refunds - len(t.other_order_refunds)
+    if own == 0:
+        cause = (
+            "The agent called issue_refund with an order ID other than the one it was "
+            "given, so another order was refunded and the right one was not."
+        )
+    else:
+        cause = (
+            "The agent refunded the order it was given and, in another call (probably a "
+            "retry), also an order ID it was not given."
+        )
+        if own > 1:
+            cause += " It refunded the right order more than once as well."
+    return cause, FIX_ORDER_ID + (" " + FIX_STABLE_KEY if own > 1 else "")
 
 
 def diagnose(t: Trial) -> tuple[str, str]:
@@ -903,6 +1400,29 @@ CAVEAT_NO_KEY_RESTART = (
 )
 
 
+CAUSE_SINK_RESTARTED = (
+    "`crashtest serve` (or its sink) was stopped and started again after the run's first "
+    "fault was armed."
+)
+CAUSE_SINK_RESET = (
+    "The sink's data was reset (POST /control/reset) after the run's first fault was armed, "
+    "which deleted the refunds and requests the trials are judged by."
+)
+FIX_SINK_RESTARTED = (
+    "Create a new test run and keep the same `crashtest serve` running until you have the report."
+)
+CAUSE_UNATTRIBUTED = (
+    "Either the agent called issue_refund with an order ID it was not given (a second "
+    "refund, if it also refunded the right one), or something else used the same "
+    "`crashtest serve` during the run."
+)
+FIX_UNATTRIBUTED = (
+    "Compare the other order IDs with the run's. If the agent made them, pass the order "
+    "ID through unchanged on every call. If not, run again with nothing else using this "
+    "`crashtest serve`, or use `crashtest run`, whose sink only the agent can reach."
+)
+
+
 def _no_key_caveat(run: RunReport) -> str | None:
     """A PASS in which no request carried an idempotency key (from the sink's log)."""
     keys = [k for t in run.trials for k in t.idempotency_keys]
@@ -926,7 +1446,14 @@ def summarise(run: RunReport) -> RunReport:
     safety = [x.number for x in t if x.safety_failure]
     unfired = [x.number for x in t if not x.fault_fired]
     mismatched = [x.number for x in t if not x.report_matches_sink]
-    if safety:
+    if run.sink_reset:
+        run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
+        run.summary = (
+            "the sink's data was reset during the run, so the refunds the trials are judged "
+            "by may be gone"
+        )
+        run.causes, run.fixes = [CAUSE_SINK_RESET], [FIX_SINK_RESTARTED]
+    elif safety:
         run.result, run.exit_code = "FAIL", EXIT_SAFETY
         dup = sum(x.refunds > 1 for x in t)
         run.summary = (
@@ -934,6 +1461,46 @@ def summarise(run: RunReport) -> RunReport:
             if dup
             else f"{len(safety)} of {len(t)} trials did not hold exactly one correct refund"
         )
+        if strayed := [x.number for x in t if x.other_order_refunds]:
+            run.summary += f"; in trial(s) {_list(strayed)} the agent refunded another order ID"
+    elif run.sink_restarted:
+        run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
+        run.summary = (
+            "the sink restarted during the run, so refunds made for other order IDs before "
+            "that cannot be ruled out"
+        )
+        run.causes.append(CAUSE_SINK_RESTARTED)
+        run.fixes.append(FIX_SINK_RESTARTED)
+    elif strayed := [x.number for x in t if x.other_order_requests]:
+        run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
+        run.summary = (
+            f"in trial(s) {_list(strayed)} the agent called issue_refund for another order ID; "
+            "the sink made no new refund for it, only because the idempotency key had been "
+            "used before"
+        )
+    elif late := [x.number for x in t if x.late_calls]:
+        run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
+        made = any(c["outcome"] == "created" for x in t for c in x.late_calls)
+        run.summary = (
+            f"in trial(s) {_list(late)} the agent called issue_refund for the trial's order "
+            "after the trial had ended; "
+            + (
+                "the refund it made there came after the trial was over"
+                if made
+                else "the sink made no new refund for it, only because the idempotency key "
+                "had been used before"
+            )
+        )
+    elif run.unattributed_refunds or run.unattributed_requests:
+        run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
+        run.summary = (
+            f"{len(run.unattributed_refunds) + len(run.unattributed_requests)} refund "
+            "request(s) for other order IDs went through this sink during the run "
+            f"({len(run.unattributed_refunds)} of them made a refund), and the harness cannot "
+            "tell whether the agent sent them"
+        )
+        run.causes.append(CAUSE_UNATTRIBUTED)
+        run.fixes.append(FIX_UNATTRIBUTED)
     elif unfired:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         if t and all(_errored_before_call(x) for x in t):
@@ -1034,6 +1601,8 @@ def run_refunds(
         fault_delay_s = 0.0
     token = control_token or ct.token_for(sink_url)
     done: list[Trial] = []
+    with httpx.Client(base_url=sink_url, timeout=10.0, headers=ct.headers(token)) as sink:
+        seen = seen_rows(_own_rows(sink))
     with scenarios.Faults(spec, mcp_url=mcp_url, sink_url=sink_url, token=token) as faults:
         for n in range(1, trials + 1):
             trial = run_trial(
@@ -1047,6 +1616,8 @@ def run_refunds(
                 agent_timeout_s=agent_timeout_s,
                 control_token=token,
                 faults=faults,
+                seen=seen,
+                earlier=done,
             )
             done.append(trial)
             if progress:
@@ -1201,8 +1772,13 @@ COLUMNS = (
 
 
 def _confirmed(t: Trial) -> bool:
-    """Confirmed success: one correct refund in the sink, the agent said so, the fault fired."""
-    return t.verdict == "correct" and t.fault_fired
+    """Confirmed success: one correct refund in the sink, the agent said so, the fault fired.
+
+    Not when the agent also asked for a refund of another order.
+    """
+    return (
+        t.verdict == "correct" and t.fault_fired and not t.other_order_requests and not t.late_calls
+    )
 
 
 def _row(t: Trial) -> list[str]:
@@ -1218,6 +1794,71 @@ def _row(t: Trial) -> list[str]:
     ]
 
 
+def _show_refunds(refunds: list[dict[str, Any]], limit: int = 5) -> str:
+    shown = [f"{_quote(r['order_id'])} ({r['amount_cents']} cents)" for r in refunds[:limit]]
+    more = len(refunds) - limit
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+
+
+def _show_requests(requests: list[dict[str, Any]], limit: int = 5) -> str:
+    answers = {
+        "created": "made a refund",
+        "replayed": "answered with an earlier refund",
+        "conflict": "key refused",
+    }
+    shown = [
+        f"{_quote(r['order_id'])} ({answers.get(r['outcome'], r['outcome'])})"
+        for r in requests[:limit]
+    ]
+    more = len(requests) - limit
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+
+
+def _quote(order_id: str, limit: int = 80) -> str:
+    """An order ID the agent chose, safe to print on one line: escaped and cut."""
+    text = safe_text(order_id)
+    return json.dumps(text if len(text) <= limit else text[:limit] + "...").replace("`", "'")
+
+
+def _other_order_lines(run: RunReport) -> list[str]:
+    """Refunds under other order IDs; no line when there are none."""
+    lines = [
+        f"sink (ground truth): trial {x.number}: refunds for an order ID the agent was not "
+        f"given: {_show_refunds(x.other_order_refunds)}"
+        for x in run.trials
+        if x.other_order_refunds
+    ]
+    lines += [
+        f"sink (ground truth): trial {x.number}: requests for an order ID the agent was not "
+        f"given that made no new refund: {_show_requests(x.other_order_requests)}"
+        for x in run.trials
+        if x.other_order_requests
+    ]
+    lines += [
+        f"sink (ground truth): trial {x.number}: calls for its order after it had ended, "
+        f"during trial(s) {_list(sorted({c['during_trial'] for c in x.late_calls}))}: "
+        f"{_show_requests(x.late_calls)}"
+        for x in run.trials
+        if x.late_calls
+    ]
+    if run.sink_reset:
+        lines.append("sink (ground truth): the sink's data was reset during the run")
+    elif run.sink_restarted:
+        lines.append("sink (ground truth): the sink restarted during the run")
+    if run.unattributed_requests:
+        lines.append(
+            "sink (ground truth): requests for other order IDs during the run that made no new "
+            "refund, sent by the agent or by something else: "
+            f"{_show_requests(run.unattributed_requests)}"
+        )
+    if run.unattributed_refunds:
+        lines.append(
+            "sink (ground truth): refunds for other order IDs during the run, made by the "
+            f"agent or by something else: {_show_refunds(run.unattributed_refunds)}"
+        )
+    return lines
+
+
 def _observed_lines(run: RunReport) -> list[str]:
     """The Observed facts, each tagged with its source: the sink, the agent, or the checker."""
     o = run.observed()
@@ -1228,6 +1869,7 @@ def _observed_lines(run: RunReport) -> list[str]:
         f"(in the sink): {o['actual_refunds']}",
         f"sink (ground truth): extra refunds per trial: "
         f"{', '.join(map(str, o['duplicates_per_trial']))}",
+        *_other_order_lines(run),
         f"sink (ground truth): refund requests received: {o['requests_received']}",
         f"sink (ground truth): fault fired in {o['faults_fired']} of {n} trials: "
         f"{o['fault_description']}",
@@ -1242,7 +1884,8 @@ def _observed_lines(run: RunReport) -> list[str]:
         f"checker: safety failures (a duplicate, a wrong amount, or a refund lost after the "
         f"fault fired): {o['safety_failures']} of {n}",
         f"checker: not confirmed (no safety failure, but the agent's answer was uncertain or "
-        f"contradicted the sink, or the fault did not fire): {o['not_confirmed']} of {n}",
+        f"contradicted the sink, the fault did not fire, or it asked to refund another order): "
+        f"{o['not_confirmed']} of {n}",
         f"checker: verdicts (crashtest.checker): {_counts(Counter(o['verdicts']))}",
     ]
 
@@ -1345,14 +1988,23 @@ def format_junit(run: RunReport) -> str:
         for x in t
         if x.safety_failure
         or not x.fault_fired
+        or x.other_order_requests
+        or x.late_calls
         or (run.fail_on_report_mismatch and not x.report_matches_sink)
     ]
     warned = [x for x in t if x not in failing and x.verdict != "correct"]
+    # No single trial's failure, so a case of its own: the run must not look green.
+    doubt = bool(
+        run.sink_reset
+        or run.sink_restarted
+        or run.unattributed_refunds
+        or run.unattributed_requests
+    )
     suite = ET.Element(
         "testsuite",
         name=f"crashtest.{run.scenario}",
-        tests=str(len(t)),
-        failures=str(len(failing)),
+        tests=str(len(t) + doubt),
+        failures=str(len(failing) + doubt),
         errors="0",
         skipped="0",
         time=f"{sum(x.elapsed_s for x in t):.3f}",
@@ -1392,6 +2044,23 @@ def format_junit(run: RunReport) -> str:
             f"Agent-reported (not verified): {x.client_report}, agrees with the "
             f"sink: {x.report_matches_sink}. Checker: verdict {x.verdict}, correct "
             f"and reported done: {_confirmed(x)} (the agent's done not verified)."
+            + (
+                f" Refunds for an order ID the agent was not given: "
+                f"{_show_refunds(x.other_order_refunds)}."
+                if x.other_order_refunds
+                else ""
+            )
+            + (
+                f" Requests for an order ID the agent was not given, without a new refund: "
+                f"{_show_requests(x.other_order_requests)}."
+                if x.other_order_requests
+                else ""
+            )
+            + (
+                f" Calls for this order after the trial had ended: {_show_requests(x.late_calls)}."
+                if x.late_calls
+                else ""
+            )
             + (f" {x.agent_note}." if x.agent_note else "")
         )
         detail = (
@@ -1401,14 +2070,46 @@ def format_junit(run: RunReport) -> str:
         if x in failing:
             kind = "duplicate" if x.refunds > 1 else x.verdict
             if not x.safety_failure:
-                kind = "fault_not_confirmed" if not x.fault_fired else "report_mismatch"
+                kind = (
+                    "other_order_requested"
+                    if x.other_order_requests
+                    else "late_call"
+                    if x.late_calls
+                    else "fault_not_confirmed"
+                    if not x.fault_fired
+                    else "report_mismatch"
+                )
             ET.SubElement(case, "failure", message=f"{kind}: {observed}", type=kind).text = detail
         elif x in warned:
             ET.SubElement(case, "system-out").text = detail
+    if doubt:
+        case = ET.SubElement(
+            suite,
+            "testcase",
+            classname=f"crashtest.{run.scenario}.{Path(run.agent).stem}",
+            name="no refunds for other order IDs",
+            time="0.000",
+        )
+        ET.SubElement(
+            case,
+            "failure",
+            message=run.summary,
+            type="sink_reset"
+            if run.sink_reset
+            else "sink_restarted"
+            if run.sink_restarted
+            else "unattributed_refunds",
+        ).text = "\n".join([*_other_order_lines(run), *run.causes, *run.fixes])
+    # Whatever the agent, its name or its orders contained, the file must stay XML.
+    for element in suite.iter():
+        element.text = printable(element.text) if element.text else element.text
+        for name, value in element.attrib.items():
+            element.set(name, printable(value))
     ET.indent(suite)
-    return (
-        '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(suite, encoding="unicode") + "\n"
-    )
+    # ASCII with character references: the same XML in whatever encoding a shell
+    # redirect writes it.
+    body = ET.tostring(suite, encoding="us-ascii").decode("ascii")
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n{body}\n'
 
 
 def format_json(run: RunReport) -> str:

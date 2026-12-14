@@ -10,6 +10,12 @@ CREATE TABLE IF NOT EXISTS refunds (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Which sink process committed the refund (a random ID per process). Several sinks can
+-- share one database, so this is what tells a run's own refunds from anyone else's.
+-- NULL: written before this column existed. Added later, hence the ALTER.
+ALTER TABLE refunds ADD COLUMN IF NOT EXISTS sink_instance TEXT;
+CREATE INDEX IF NOT EXISTS refunds_sink_instance_idx ON refunds (sink_instance);
+
 -- Deduplication is enforced by the database, not by application code that
 -- checks first and inserts second: two concurrent requests with the same key
 -- cannot both insert. Rows without a key are never deduplicated.
@@ -38,6 +44,20 @@ ALTER TABLE request_log ADD COLUMN IF NOT EXISTS fault_applied BOOLEAN NOT NULL 
 -- The refund this request created or was answered with, so a duplicate can be
 -- traced to the request that made it. Also added later, hence the ALTER.
 ALTER TABLE request_log ADD COLUMN IF NOT EXISTS refund_id BIGINT;
+
+-- Which sink process answered the request, as in refunds.sink_instance. A call for an
+-- order the agent was not given can be a replay, which leaves no new refund row.
+ALTER TABLE request_log ADD COLUMN IF NOT EXISTS sink_instance TEXT;
+CREATE INDEX IF NOT EXISTS request_log_sink_instance_idx ON request_log (sink_instance);
+
+-- Changes on every /control/reset, which empties the tables; a restart keeps it. So a
+-- reader that sees another value knows that rows it read before may be gone.
+CREATE TABLE IF NOT EXISTS sink_meta (
+    one             BOOLEAN PRIMARY KEY DEFAULT true CHECK (one),
+    data_generation TEXT    NOT NULL
+);
+INSERT INTO sink_meta (data_generation) VALUES (md5(random()::text || clock_timestamp()::text))
+    ON CONFLICT DO NOTHING;
 
 -- Armed faults. "remaining" counts how many more effect-creating requests for
 -- this order will have their response delayed after the effect is committed.
