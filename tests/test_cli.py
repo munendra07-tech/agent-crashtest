@@ -283,15 +283,37 @@ CLI = [
 ]
 
 
-def test_loopback_is_added_to_no_proxy_and_the_rest_is_kept():
-    env = {"NO_PROXY": "corp.example,localhost"}
-    control_token.bypass_proxy_for_loopback(env)
-    names = ("NO_PROXY",) if sys.platform == "win32" else ("NO_PROXY", "no_proxy")
-    for name in names:
-        assert env[name].split(",")[0] == "corp.example"
-        assert set(env[name].split(",")) == {"corp.example", "localhost", "127.0.0.1", "::1"}
-    agent = control_token.agent_env({"HTTP_PROXY": DEAD_PROXY})
-    assert "127.0.0.1" in agent["NO_PROXY"]
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ({"NO_PROXY": "corp.example"}, ["corp.example"]),
+        ({"no_proxy": "corp.example"}, ["corp.example"]),
+        (
+            {"NO_PROXY": "a.example,localhost", "no_proxy": "b.example"},
+            ["a.example", "localhost", "b.example"],
+        ),
+        ({}, []),
+    ],
+)
+def test_loopback_is_added_to_no_proxy_and_the_rest_is_kept(given, kept):
+    """urllib lets no_proxy override NO_PROXY, so on POSIX both must hold every host."""
+    if sys.platform == "win32" and len(given) > 1:
+        pytest.skip("Windows has one case-insensitive name")
+    direct = dict(given)
+    control_token.bypass_proxy_for_loopback(direct)
+    agent = control_token.agent_env({**given, "HTTP_PROXY": DEAD_PROXY})
+    again = dict(agent)
+    control_token.bypass_proxy_for_loopback(again)
+    assert again == agent  # a second time changes nothing
+    for env in (direct, agent):
+        values = {v for k, v in env.items() if k.upper() == "NO_PROXY"}
+        assert len(values) == 1, env
+        hosts = values.pop().split(",")
+        assert hosts[: len(kept)] == kept
+        assert len(hosts) == len(set(hosts))
+        assert set(hosts) == {*kept, *control_token.LOOPBACK}
+        if sys.platform != "win32":
+            assert env["NO_PROXY"] == env["no_proxy"]
 
 
 def test_a_run_works_with_a_proxy_that_points_nowhere(stack, tmp_path):

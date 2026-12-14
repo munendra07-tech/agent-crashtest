@@ -66,13 +66,22 @@ def bypass_proxy_for_loopback(env: MutableMapping[str, str]) -> None:
 
     Everything crashtest talks to listens on 127.0.0.1. With HTTP_PROXY set and no
     NO_PROXY, httpx (and so the MCP client) would send those requests to the proxy.
+
+    On POSIX both names get the same value, every host either had: urllib, which httpx
+    uses, lets no_proxy override NO_PROXY, so writing only one would drop the other's.
     """
-    # Windows environment names are case-insensitive: one entry, or a duplicate.
-    names = ("NO_PROXY",) if sys.platform == "win32" else ("NO_PROXY", "no_proxy")
+    if sys.platform == "win32":  # names are case-insensitive: one entry, or a duplicate
+        names = [next((k for k in env if k.upper() == "NO_PROXY"), "NO_PROXY")]
+    else:
+        names = ["NO_PROXY", "no_proxy"]
+    hosts: list[str] = []
     for name in names:
-        key = next((k for k in env if k.upper() == name), name) if sys.platform == "win32" else name
-        have = [h.strip() for h in env.get(key, "").split(",") if h.strip()]
-        env[key] = ",".join([*have, *(h for h in LOOPBACK if h not in have)])
+        for host in env.get(name, "").split(","):
+            if (host := host.strip()) and host not in hosts:
+                hosts.append(host)
+    value = ",".join([*hosts, *(h for h in LOOPBACK if h not in hosts)])
+    for name in names:
+        env[name] = value
 
 
 def agent_env(env: dict[str, str] | None = None) -> dict[str, str]:
