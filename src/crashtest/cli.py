@@ -243,7 +243,27 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refusal(r: httpx.Response) -> str:
+    """The sink's own message for a refused request (a 422), on one line."""
+    try:
+        detail = r.json()["detail"]
+        if isinstance(detail, list):
+            detail = "; ".join(
+                f"{'.'.join(str(x) for x in d.get('loc', [])[1:])}: {d.get('msg', '')}".strip(": ")
+                for d in detail
+            )
+        return " ".join(str(detail).split()) or "no reason given"
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return " ".join(r.text.split())[:300] or "no reason given"
+
+
 def cmd_arm(args: argparse.Namespace) -> int:
+    if not 0 <= args.delay <= scenarios.MAX_FAULT_DELAY_S:
+        print(
+            f"crashtest: --delay must be between 0 and {scenarios.MAX_FAULT_DELAY_S} seconds",
+            file=sys.stderr,
+        )
+        return 2
     sink = _sink_url(args.sink_url)
     r = httpx.put(
         f"{sink}/control/faults",
@@ -258,6 +278,9 @@ def cmd_arm(args: argparse.Namespace) -> int:
             f"{control_token.ENV} to the token the sink was started with.",
             file=sys.stderr,
         )
+        return 2
+    if r.status_code == 422:
+        print(f"crashtest: the sink refused the request: {_refusal(r)}", file=sys.stderr)
         return 2
     r.raise_for_status()
     print(
@@ -534,6 +557,8 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     problems = rr.check_controls(runs["naive"], runs["stable_key"], args.scenario)
     if not problems:
         print(rr.selftest_passed(args.scenario))
+        for note in rr.selftest_notes(runs["stable_key"]):
+            print(f"  {note}")
         return 0
     print("selftest FAILED: the harness, not your agent, is at fault on this machine.")
     for problem in problems:
@@ -877,8 +902,10 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Run `crashtest run refunds` with both example agents as controls: the naive "
             "agent must FAIL, with a duplicate and the fault confirmed in every trial; the "
-            "stable-key agent must PASS. Exit codes: 0 both controls behave as expected; "
-            "1 a control misbehaves (the harness is at fault); 2 an environment error."
+            "stable-key agent must PASS (on a slow machine, trials in which it only gave up "
+            "waiting, with exactly one refund in the sink, pass with a note). Exit codes: "
+            "0 both controls behave as expected; 1 a control misbehaves (the harness is at "
+            "fault); 2 an environment error."
         ),
     )
     selftest.add_argument("--trials", type=int, default=3, help="trials per control (default 3)")

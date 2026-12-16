@@ -242,17 +242,59 @@ def check_fixed_ports(sink_port: int | None, mcp_port: int | None) -> None:
         _ISSUED_PORTS.add(port)  # so _free_port never hands it to another server
 
 
-def _wait_for_http(url: str, timeout_s: float = 30.0) -> None:
+# Said only when a server of the local stack is still running but did not answer in time.
+TOO_BUSY = (
+    "This machine may be too busy for it to start in time: close other programs, or wait a "
+    "moment, and run the command again"
+)
+
+
+SINK_NAME = "the sink (the refund service crashtest starts)"
+MCP_NAME = "the MCP server (the refund tool crashtest starts)"
+
+
+def _exited(name: str, proc: subprocess.Popen) -> str:
+    return (
+        f"{name or 'the server'} exited with code {proc.returncode} before it answered; "
+        "its error is printed above"
+    )
+
+
+def _wait_for_http(
+    url: str, timeout_s: float = 30.0, proc: subprocess.Popen | None = None, name: str = ""
+) -> None:
+    """Wait until `url` answers below 500; `proc` is the server that should answer.
+
+    Says which way it failed: the server exited (with its code), it kept answering with
+    an error status, or it never answered in time (only then may the machine be too busy).
+    """
     deadline = time.monotonic() + timeout_s
-    last_error: Exception | None = None
+    last = "no answer"
+    answered = False  # with an error status, the last time it was asked
     while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(_exited(name, proc))
         try:
-            if httpx.get(url, timeout=2.0).status_code < 500:
+            status = httpx.get(url, timeout=2.0).status_code
+            if status < 500:
                 return
+            last, answered = f"it answered HTTP {status}", True
         except httpx.HTTPError as exc:
-            last_error = exc
+            last, answered = (
+                f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__,
+                False,
+            )
         time.sleep(0.2)
-    raise RuntimeError(f"{url} did not come up within {timeout_s}s: {last_error}")
+    if proc is not None and proc.poll() is not None:
+        raise RuntimeError(_exited(name, proc))
+    who = name or url
+    if answered:
+        raise RuntimeError(
+            f"{who} did not become ready within {timeout_s:g} s at {url}: {last}; its error "
+            "is printed above"
+        )
+    busy = f" {TOO_BUSY}" if name else ""
+    raise RuntimeError(f"{who} did not answer {url} within {timeout_s:g} s ({last}).{busy}")
 
 
 # How long to wait for PostgreSQL to finish crash recovery after pg_ctl gave up.
@@ -619,15 +661,30 @@ def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> 
         )
 
 
-def _wait_for_port(port: int, timeout_s: float = 30.0) -> None:
+def _wait_for_port(
+    port: int, timeout_s: float = 30.0, proc: subprocess.Popen | None = None, name: str = ""
+) -> None:
+    """Wait until something listens on `port`; `proc` is the server that should.
+
+    A server that exits first, or a port still closed at the deadline, is a RuntimeError
+    that says which (`name`, the server's description).
+    """
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(_exited(name, proc))
         with socket.socket() as s:
             s.settimeout(0.5)
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 return
         time.sleep(0.2)
-    raise RuntimeError(f"port {port} did not open within {timeout_s}s")
+    if proc is not None and proc.poll() is not None:
+        raise RuntimeError(_exited(name, proc))
+    raise RuntimeError(
+        f"{name} did not start: port {port} did not open within {timeout_s:g} s. {TOO_BUSY}"
+        if name
+        else f"port {port} did not open within {timeout_s:g} s"
+    )
 
 
 @contextmanager
@@ -693,28 +750,28 @@ def local_stack(
                 env={**env, control_token.SINK_ENV: token},
             )
         )
-        _wait_for_http(f"{sink_url}/health")
+        _wait_for_http(f"{sink_url}/health", proc=procs[0], name=SINK_NAME)
         mcp_ports: dict[str, int] = {}
+        mcp_procs: dict[str, subprocess.Popen] = {}
         for name in names:
             stateless, json_response = SERVED_TRANSPORTS[name]
             mcp_ports[name] = mcp_port if (name == DEFAULT_TRANSPORT and mcp_port) else _free_port()
-            procs.append(
-                subprocess.Popen(
-                    [sys.executable, "-m", "crashtest.refund_mcp.server"],
-                    env={
-                        **env,
-                        "MCP_PORT": str(mcp_ports[name]),
-                        "MCP_STATELESS": str(stateless).lower(),
-                        "MCP_JSON_RESPONSE": str(json_response).lower(),
-                        "MCP_EVENT_STORE": str(_has_event_store(name)).lower(),
-                        "MCP_PROGRESS_DELAY_S": (
-                            str(PROGRESS_DELAY_S) if name in PROGRESS_TRANSPORTS else ""
-                        ),
-                    },
-                )
+            mcp_procs[name] = subprocess.Popen(
+                [sys.executable, "-m", "crashtest.refund_mcp.server"],
+                env={
+                    **env,
+                    "MCP_PORT": str(mcp_ports[name]),
+                    "MCP_STATELESS": str(stateless).lower(),
+                    "MCP_JSON_RESPONSE": str(json_response).lower(),
+                    "MCP_EVENT_STORE": str(_has_event_store(name)).lower(),
+                    "MCP_PROGRESS_DELAY_S": (
+                        str(PROGRESS_DELAY_S) if name in PROGRESS_TRANSPORTS else ""
+                    ),
+                },
             )
-        for port in mcp_ports.values():
-            _wait_for_port(port)
+            procs.append(mcp_procs[name])
+        for name, port in mcp_ports.items():
+            _wait_for_port(port, proc=mcp_procs[name], name=MCP_NAME)
         mcp_urls = {name: f"http://127.0.0.1:{port}/mcp" for name, port in mcp_ports.items()}
         yield Stack(
             sink_url=sink_url,

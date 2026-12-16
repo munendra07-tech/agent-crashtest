@@ -592,26 +592,29 @@ def test_a_late_call_is_blamed_on_its_own_trial(stack, tmp_path, keyed):
         **FAST["refunds"],
     )
     one, two = run.trials
-    assert [(c["order_id"], c["during_trial"]) for c in one.late_calls] == [(one.order_id, 2)]
+    late = one.late_replays if keyed else one.late_calls
+    assert [(c["order_id"], c["during_trial"]) for c in late] == [(one.order_id, 2)]
     assert (two.other_order_refunds, two.other_order_requests, two.late_calls) == ([], [], [])
+    assert two.late_replays == []
     assert "another order" not in two.likely_cause and "after the trial had ended" not in (
         two.likely_cause
     )
-    assert "after the trial had ended" in one.likely_cause
-    if keyed:  # a replay: no second refund, but not a PASS
-        assert one.late_calls[0]["outcome"] == "replayed"
-        assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3), run.summary
-        assert "trial(s) 1" in run.summary and "after the trial had ended" in run.summary
-        assert run.observed()["correct_and_reported_done"] == 1
+    if keyed:  # a replay of the trial's own key: no second refund, and only a note
+        assert one.late_calls == [] and one.late_replays[0]["outcome"] == "replayed"
+        assert (run.result, run.exit_code) == ("PASS", 0), run.summary
+        assert "after the trial had ended" not in one.likely_cause
+        assert run.caveats == [rr.NOTE_LATE_REPLAY.format(trials="1")]
+        assert run.observed()["correct_and_reported_done"] == 2
     else:  # one more refund of the first order, counted with that trial
+        assert "after the trial had ended" in one.likely_cause
         assert one.late_calls[0]["outcome"] == "created"
         assert (one.refunds, one.verdict) == (two.refunds + 1, "duplicate")
         assert (run.result, run.exit_code) == ("FAIL", 1), run.summary
     for name, render in rr.FORMATS.items():
         assert "trial 1" in render(run) or name == "json", name
-    # Trial 1 fails; trial 2 only when its own retry (without a key) refunded twice.
+    # Without a key trial 1 fails, and trial 2 too when its own retry refunded twice.
     junit = ET.fromstring(rr.format_junit(run))
-    assert junit.get("failures") == str(1 + two.safety_failure)
+    assert junit.get("failures") == str(0 if keyed else 1 + two.safety_failure)
 
 
 def test_the_list_of_refunds_needs_the_control_token(stack):

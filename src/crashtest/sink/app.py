@@ -27,6 +27,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
 from crashtest import control_token
+from crashtest.scenarios import MAX_FAULT_DELAY_S
 
 
 class RefundRequest(BaseModel):
@@ -44,7 +45,7 @@ class RefundResponse(BaseModel):
 class FaultRequest(BaseModel):
     order_id: str = Field(min_length=1, max_length=200)
     mode: Literal["commit_then_delay"] = "commit_then_delay"
-    delay_s: float = Field(ge=0, le=60)
+    delay_s: float = Field(ge=0, le=MAX_FAULT_DELAY_S)
     times: int = Field(default=1, ge=0, le=100)
 
 

@@ -337,6 +337,200 @@ def test_selftest_checks_both_controls(naive, safe, says):
         assert any(says in p for p in problems), problems
 
 
+# The stable-key agent gave up waiting (a slow machine); the sink holds the one refund.
+TIMED_OUT = {
+    "client_report": "unknown",
+    "verdict": "in_doubt_surfaced",
+    "agent_note": f"agent detail: {rr.STABLE_KEY_TIMED_OUT}",
+    "elapsed_s": 6.5,  # three attempts of 2 s, and starting up
+}
+LATE = {"order_id": "ord-1", "idempotency_key": "x", "outcome": "replayed", "during_trial": 2}
+ROW = {"order_id": "x", "idempotency_key": "x", "outcome": "replayed"}
+
+
+def test_the_stable_key_agent_says_it_timed_out_as_the_harness_expects():
+    """The harness matches the agent's detail word for word, and its attempt count."""
+    import runpy
+
+    agent = runpy.run_path(str(rr.find_builtin_agent("stable_key")))
+    assert agent["MAX_ATTEMPTS"] == rr.STABLE_KEY_ATTEMPTS
+    from mcp import MCPError
+    from mcp_types import REQUEST_TIMEOUT
+
+    timeout = MCPError(REQUEST_TIMEOUT, "Request 'tools/call' timed out")
+    nested = ExceptionGroup("g", [ExceptionGroup("g", [timeout])])
+    assert agent["why"](nested) == agent["why"](timeout) == "timed out"
+    # A server's own error with the same code is not the client's timeout.
+    assert agent["why"](MCPError(REQUEST_TIMEOUT, "busy")) != "timed out"
+    assert agent["why"](ExceptionGroup("g", [ConnectionError("refused")])) == (
+        "ConnectionError: refused"
+    )
+    assert agent["why"](ExceptionGroup("g", [timeout, ValueError("x")])) != "timed out"
+
+
+def test_a_stable_key_control_that_only_timed_out_passes_the_selftest_with_a_note():
+    safe = _report(_trial(), _trial(number=2, **TIMED_OUT), _trial(number=3, **TIMED_OUT))
+    assert safe.result == "WARN"  # `crashtest run` is unchanged
+    assert rr.check_controls(_report(_trial(**DUP)), safe) == []
+    assert rr.timed_out_only(safe) == [2, 3]
+    [note] = rr.selftest_notes(safe)
+    assert "trial(s) 2, 3" in note and "2 s client timeout" in note
+    assert "exactly one refund per order" in note
+    assert rr.selftest_notes(_report(_trial())) == []
+    # Every trial timed out: also a slow machine (seen on a loaded PC, 16 Dec 2026).
+    assert rr.timed_out_only(_report(*(_trial(number=n, **TIMED_OUT) for n in (1, 2, 3)))) == [
+        1,
+        2,
+        3,
+    ]
+    # Late replays of the trial's own key are notes, not a reason to fail.
+    replayed = _report(_trial(**TIMED_OUT, late_replays=[LATE]))
+    assert rr.check_controls(_report(_trial(**DUP)), replayed) == []
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "agent detail: attempt 1: ValueError: bad reply; attempt 2: ValueError: bad reply; "
+        "attempt 3: ValueError: bad reply",  # a broken reply, not a slow machine
+        "agent detail: attempt 1: timed out; attempt 2: RemoteProtocolError: closed; "
+        "attempt 3: timed out",  # mixed
+        "agent detail: attempt 1: timed out; attempt 2: timed out",  # too few attempts
+        "",  # no evidence at all
+        "agent exited with code 1: Traceback",
+    ],
+)
+def test_a_stable_key_control_that_gave_up_for_another_reason_fails(note):
+    safe = _report(_trial(), _trial(number=2, **{**TIMED_OUT, "agent_note": note}))
+    assert safe.result == "WARN"
+    problems = rr.check_controls(_report(_trial(**DUP)), safe)
+    assert any("should PASS but got WARN" in p for p in problems), problems
+    if note:  # the agent's own words are shown
+        assert any(f"trial 2: {note}" in p for p in problems), problems
+    assert rr.timed_out_only(safe) == [] and rr.selftest_notes(safe) == []
+
+
+def test_a_stable_key_control_that_gave_up_too_fast_to_have_timed_out_fails():
+    """Three timeouts of 2 s take at least 6 s."""
+    fast = _report(_trial(**{**TIMED_OUT, "elapsed_s": 5.9}))
+    assert rr.timed_out_only(fast) == []
+    assert rr.check_controls(_report(_trial(**DUP)), fast) != []
+    assert rr.timed_out_only(_report(_trial(**{**TIMED_OUT, "elapsed_s": 6.0}))) == [1]
+
+
+def _warn(*trials: rr.Trial, scenario: str = "refunds", **flags: object) -> rr.RunReport:
+    """A WARN run as given, not summarised: so each clause of the check is reached alone.
+
+    Most of these combinations make `summarise` give FAIL or INCONCLUSIVE instead, which
+    the check refuses first; the clauses below it are pinned here one by one.
+    """
+    return rr.RunReport(
+        agent="mine.py",
+        trials=list(trials),
+        client_timeout_s=2.0,
+        fault_delay_s=5.0,
+        amount_cents=2500,
+        scenario=scenario,
+        result="WARN",
+        **flags,  # type: ignore[arg-type]
+    )
+
+
+def test_the_unsummarised_passing_case_passes():
+    assert rr.timed_out_only(_warn(_trial(), _trial(number=2, **TIMED_OUT))) == [2]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"refunds": 0},
+        {"refunds": 2},
+        {"payload_ok": False},
+        {"fault_fired": False},
+        {"report_matches_sink": False},
+        {"other_order_refunds": [{"order_id": "x", "amount_cents": 2500, "idempotency_key": "x"}]},
+        {"other_order_requests": [ROW]},
+        {"late_calls": [LATE]},
+        {"verdict": "stuck"},  # a verdict other than correct or in_doubt_surfaced
+        {"client_report": "none"},  # in_doubt_surfaced, but the agent did not say unknown
+        {"elapsed_s": 1.0},
+        {"agent_note": ""},
+    ],
+)
+def test_each_clause_of_the_timed_out_check_holds_on_its_own(change):
+    assert rr.timed_out_only(_warn(_trial(), _trial(number=2, **{**TIMED_OUT, **change}))) == []
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {"sink_restarted": True},
+        {"sink_reset": True},
+        {"unattributed_refunds": [ROW]},
+        {"unattributed_requests": [ROW]},
+    ],
+)
+def test_each_run_level_clause_of_the_timed_out_check_holds_on_its_own(flags):
+    assert rr.timed_out_only(_warn(_trial(), _trial(number=2, **TIMED_OUT), **flags)) == []
+
+
+def test_a_correct_trial_that_says_unknown_is_refused():
+    """The verdict/report consistency clause, from the other side."""
+    assert rr.timed_out_only(_warn(_trial(client_report="unknown"), _trial(**TIMED_OUT))) == []
+
+
+def test_a_timed_out_trial_without_a_refund_in_a_cut_scenario_still_fails():
+    """There no refund is not a FAIL (the cut comes before the commit), so it is a WARN."""
+    run = rr.summarise(
+        rr.RunReport(
+            agent="mine.py",
+            trials=[_trial(**TIMED_OUT, refunds=0, zero_refunds_after_fault_is_loss=False)],
+            client_timeout_s=2.0,
+            fault_delay_s=0.0,
+            amount_cents=2500,
+            scenario="refunds-cut-before-request",
+        )
+    )
+    assert run.result == "WARN"
+    assert rr.timed_out_only(run) == []
+    naive = rr.summarise(
+        rr.RunReport(
+            agent="n",
+            trials=[_trial()],
+            client_timeout_s=2.0,
+            fault_delay_s=0.0,
+            amount_cents=2500,
+            scenario="refunds-cut-before-request",
+        )
+    )
+    assert rr.check_controls(naive, run, "refunds-cut-before-request") != []
+
+
+def test_the_naive_control_gets_no_such_allowance():
+    timed_out = _report(_trial(**TIMED_OUT))
+    problems = rr.check_controls(timed_out, _report(_trial()))
+    assert any("naive retry agent should FAIL but got WARN" in p for p in problems), problems
+    assert any("no duplicate in trial(s) 1" in p for p in problems), problems
+
+
+def test_selftest_prints_the_note_and_exits_0(monkeypatch, capsys):
+    fake_stack = type("S", (), {"mcp_url": "m", "sink_url": "s", "control_token": "t"})()
+    monkeypatch.setattr(cli, "_start_stack", lambda data_dir, cleanup, *transports: fake_stack)
+    monkeypatch.setattr(
+        rr,
+        "run_refunds",
+        lambda **kw: (
+            _report(_trial(**DUP))
+            if kw["agent"] == "naive"
+            else _report(_trial(), _trial(number=2, **TIMED_OUT))
+        ),
+    )
+    assert cli.main(["selftest"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(rr.SELFTEST_PASSED)
+    assert "gave up waiting in trial(s) 2" in out and "FAILED" not in out
+
+
 def test_selftest_end_to_end(tmp_path, monkeypatch, capsys):
     pytest.importorskip("pgserver")
     monkeypatch.chdir(tmp_path)
