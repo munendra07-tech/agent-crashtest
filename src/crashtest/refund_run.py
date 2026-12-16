@@ -329,27 +329,38 @@ def _agent_detail(stdout: str, limit: int = 300) -> str:
 
 # Terminal escape sequences, 7-bit (ESC ...) and 8-bit (one C1 character).
 _ANSI = re.compile(
-    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"  # CSI: colours and cursor moves
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI: colours and cursor moves
+    # 8-bit CSI needs a parameter or intermediate byte: a lone U+009B must not eat the
+    # letter after it (the "p" of "password").
+    r"|\x9b(?=[0-?]|[ -/])[0-?]*[ -/]*[@-~]"
     r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)"  # OSC: titles and links
     r"|\x1b[PX^_][^\x1b\x9c]*(?:\x1b\\|\x9c)"  # DCS and other strings
     r"|\x1b[ -/]+[0-~]"  # character sets: ESC ( B
-    r"|\x1b[0-Z\\^-~]"  # two characters: ESC 7, ESC =, ESC c
+    # Two characters: ESC 7, ESC =, ESC c, ESC M. Only the defined ones: a lone ESC must not
+    # eat the letter after it (the "w" of "pass<ESC>word").
+    r"|\x1b[6-9=>cDEHMNOZ\\]"
 )
-# Characters XML 1.0 cannot hold, even escaped: most control characters, lone
-# surrogates and two noncharacters.
-_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+# Control characters, removed (not replaced): every C0 one but tab and newline, DEL and
+# the C1 ones (U+0080-U+009F, such as NEL), and so a bare CR, which a terminal uses to
+# overwrite the line before it. A replacement character in their place would split
+# "pass<control>word: x" and hide the label from `redact`; removed, the text reads as
+# the terminal would show it.
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Other characters XML 1.0 cannot hold, even escaped: lone surrogates and two noncharacters.
+_NOT_XML = re.compile("[^\t\n\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 def printable(text: str) -> str:
-    """`text` without terminal escapes, and with what no report can hold as U+FFFD."""
-    return _NOT_XML.sub("\ufffd", _ANSI.sub("", text))
+    """`text` without terminal escapes and control characters, and with what no report can
+    hold as U+FFFD. Tab and newline stay."""
+    return _NOT_XML.sub("\ufffd", _CONTROL.sub("", _ANSI.sub("", text)))
 
 
 def safe_text(text: str) -> str:
     """The agent's own words, redacted and fit for every report format.
 
-    Cleaned first: an escape sequence inside a secret, or right before it, would hide it
-    from the redaction.
+    Cleaned first: an escape sequence or a control character inside a secret, or right
+    before it, would hide it from the redaction.
     """
     return redact(printable(text))
 
@@ -357,10 +368,28 @@ def safe_text(text: str) -> str:
 # How much of the agent's raw output is cleaned before the redaction window is cut from
 # it: escape sequences can be most of what an agent prints.
 RAW_WINDOW = 4 * REDACT_WINDOW
-# A secret cut in two by a window's edge may not be recognised, so the word at the edge is
-# dropped (at most this much, when there is no space).
-EDGE = REDACT_WINDOW // 2
+# A secret cut in two by a window's edge may not be recognised: "word: hunter2" has lost
+# its label, "password: hun" its value's end. So the text within this many characters of
+# a cut edge is dropped, and then the partial word at the new edge, whatever its length.
+# It is more than the longest value that has to be seen with its label (a quoted one, 256).
+EDGE = 512
 _KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+
+def _after_edge(clean: str) -> str:
+    """`clean` (redacted, the start of it a cut edge) without its first EDGE characters
+    and the word they end in; "" if that leaves no whitespace."""
+    rest = clean[EDGE:].lstrip()
+    space = re.search(r"\s", rest)
+    return rest[space.end() :] if space else ""
+
+
+def _before_edge(clean: str) -> str:
+    """`clean` (redacted, the end of it a cut edge) without its last EDGE characters and
+    the word they begin; "" if that leaves no whitespace."""
+    kept = clean[: max(len(clean) - EDGE, 0)]
+    spaces = list(re.finditer(r"\s", kept))
+    return kept[: spaces[-1].start()] if spaces else ""
 
 
 def _safe_end(text: str) -> str:
@@ -371,9 +400,8 @@ def _safe_end(text: str) -> str:
     if cut:
         # Whole keys are masked by now; what is left of one began before the edge.
         if end := _KEY_END.search(clean):
-            clean = clean[end.end() :]
-        space = re.search(r"\s", clean[:EDGE])
-        clean = clean[space.end() if space else EDGE :]
+            return clean[end.end() :]
+        clean = _after_edge(clean)
     return clean
 
 
@@ -382,11 +410,7 @@ def _safe_start(text: str) -> str:
     clean = printable(text[:RAW_WINDOW])
     cut = len(text) > RAW_WINDOW or len(clean) > REDACT_WINDOW
     clean = redact(clean[:REDACT_WINDOW])
-    if cut:
-        spaces = list(re.finditer(r"\s", clean[-EDGE:]))
-        keep = max(len(clean) - EDGE, 0) + (spaces[-1].start() if spaces else 0)
-        clean = clean[:keep]
-    return clean
+    return _before_edge(clean) if cut else clean
 
 
 def _tail_of(output: str) -> str:
