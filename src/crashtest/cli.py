@@ -243,7 +243,27 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refusal(r: httpx.Response) -> str:
+    """The sink's own message for a refused request (a 422), on one line."""
+    try:
+        detail = r.json()["detail"]
+        if isinstance(detail, list):
+            detail = "; ".join(
+                f"{'.'.join(str(x) for x in d.get('loc', [])[1:])}: {d.get('msg', '')}".strip(": ")
+                for d in detail
+            )
+        return " ".join(str(detail).split()) or "no reason given"
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return " ".join(r.text.split())[:300] or "no reason given"
+
+
 def cmd_arm(args: argparse.Namespace) -> int:
+    if not 0 <= args.delay <= scenarios.MAX_FAULT_DELAY_S:
+        print(
+            f"crashtest: --delay must be between 0 and {scenarios.MAX_FAULT_DELAY_S} seconds",
+            file=sys.stderr,
+        )
+        return 2
     sink = _sink_url(args.sink_url)
     r = httpx.put(
         f"{sink}/control/faults",
@@ -258,6 +278,9 @@ def cmd_arm(args: argparse.Namespace) -> int:
             f"{control_token.ENV} to the token the sink was started with.",
             file=sys.stderr,
         )
+        return 2
+    if r.status_code == 422:
+        print(f"crashtest: the sink refused the request: {_refusal(r)}", file=sys.stderr)
         return 2
     r.raise_for_status()
     print(

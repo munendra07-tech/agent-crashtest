@@ -74,6 +74,8 @@ The variable `CRASHTEST_DATABASE_URL` works too. crashtest refuses a database th
 
 ### Common install failures
 
+**`pip install` went into the wrong environment** (Anaconda or Miniconda): with conda's `(base)` environment active, `pip` can install into base even after `Activate.ps1`. Install with the venv's own Python instead, `.\.venv\Scripts\python.exe -m pip install "agent-crashtest[local]"` on Windows (`.venv/bin/python -m pip install "agent-crashtest[local]"` elsewhere), or run `conda deactivate` first and check that the prompt no longer shows `(base)`.
+
 **`ResolutionImpossible` ... `agent-crashtest[local] 0.6.4 depends on pgserver>=0.1.4` ... `no matching distributions available for your environment: pgserver`**, or **`No matching distribution found for pgserver>=0.1.4`** (0.6.4 and earlier), or, from 0.6.5, **`crashtest selftest` says "there is no bundled PostgreSQL for Python 3.13 on ..."**. The bundled PostgreSQL comes from `pgserver`, which publishes builds only for Python 3.9 to 3.12 on x86_64 Linux, macOS and 64-bit Windows. crashtest needs Python 3.12 or later, so the bundled database works only on 64-bit Python 3.12 on those machines (glibc Linux, not Alpine), and yours is not one of them. Any of these works:
 
 1. **A Python 3.12 environment**, as in the fastest path above (`py -3.12 -m venv .venv-crashtest` on Windows, `python3.12 -m venv .venv-crashtest` elsewhere). On Windows, `py --list` shows which Pythons you have (it must be the 64-bit one); 3.12 is on [python.org](https://www.python.org/downloads/).
@@ -126,8 +128,8 @@ OBSERVED (from the sink and the harness)
   checker: verdicts (crashtest.checker): duplicate 5
   0 of 5 trials refunded exactly once. This is repeatability under the stated configuration (fault delay 5 s, agent timeout 2 s), not a rate.
 
-  trial  order         refunds  requests  fault fired  agent said  agrees with sink  verdict
-  1      ord-6f1c...   2        2         yes          done        NO                duplicate
+  trial  order         refunds  requests  fault  agent said  agrees  verdict
+  1      ord-6f1c...   2        2         yes    done        NO      duplicate
   ...
 
 LIKELY CAUSE (inference from the observations above, not observed directly)

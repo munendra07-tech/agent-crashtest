@@ -54,8 +54,7 @@ CLIENT_REPORTS = (*rr.REPORTS, "none")
 SCENARIOS = scenarios.REGISTRY
 # The sink releases a held response this long after its delay; then nothing is in flight.
 SETTLE_S = 0.5
-# The longest the sink holds a response (crashtest.sink.app.FaultRequest).
-MAX_FAULT_DELAY_S = 60
+MAX_FAULT_DELAY_S = scenarios.MAX_FAULT_DELAY_S
 
 
 class ControllerError(ToolError, ValueError):

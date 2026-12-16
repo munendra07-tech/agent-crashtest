@@ -353,3 +353,43 @@ def test_without_a_running_sink_the_cli_says_to_start_serve(command, capsys, mon
     assert cli.main([*command, "--sink-url", "http://127.0.0.1:9"]) == 2
     err = capsys.readouterr().err
     assert "cannot reach the sink" in err and "crashtest serve" in err
+
+
+@pytest.mark.parametrize("delay", ["120", "61", "-1", "nan"])
+def test_arm_refuses_a_delay_the_sink_would_refuse_before_calling_it(delay, capsys, monkeypatch):
+    def no_call(*a, **k):
+        raise AssertionError("the sink must not be called")
+
+    monkeypatch.setattr(httpx, "put", no_call)
+    assert cli.main(["arm", "o-1", "--delay", delay, "--sink-url", "http://127.0.0.1:9"]) == 2
+    err = capsys.readouterr().err
+    assert "--delay must be between 0 and 60 seconds" in err
+    assert "cannot reach" not in err
+
+
+@pytest.mark.parametrize("delay", ["0", "60"])
+def test_arm_accepts_the_edges_of_the_delay_range(delay, monkeypatch, capsys):
+    monkeypatch.setenv(control_token.ENV, "t")
+    sent = {}
+
+    def put(url, json, **k):
+        sent.update(json)
+        return httpx.Response(200, json={}, request=httpx.Request("PUT", url))
+
+    monkeypatch.setattr(httpx, "put", put)
+    assert cli.main(["arm", "o-1", "--delay", delay, "--sink-url", "http://127.0.0.1:9"]) == 0
+    assert sent["delay_s"] == float(delay)
+
+
+def test_arm_shows_the_sinks_own_message_for_a_422(monkeypatch, capsys):
+    monkeypatch.setenv(control_token.ENV, "t")
+    body = {"detail": [{"loc": ["body", "times"], "msg": "Input should be at most 100"}]}
+    monkeypatch.setattr(
+        httpx,
+        "put",
+        lambda url, **k: httpx.Response(422, json=body, request=httpx.Request("PUT", url)),
+    )
+    assert cli.main(["arm", "o-1", "--times", "500", "--sink-url", "http://127.0.0.1:9"]) == 2
+    err = capsys.readouterr().err
+    assert "times: Input should be at most 100" in err
+    assert "cannot reach" not in err

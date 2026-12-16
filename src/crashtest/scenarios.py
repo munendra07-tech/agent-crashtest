@@ -37,6 +37,9 @@ import httpx
 
 from crashtest import control_token as ct
 
+# The longest the sink holds a response (its FaultRequest allows no more).
+MAX_FAULT_DELAY_S = 60
+
 DEFAULT = "refunds"
 
 

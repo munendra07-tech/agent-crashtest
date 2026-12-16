@@ -9,7 +9,7 @@ Copy-ready setup for connecting an MCP client to agent-crashtest's simulated ref
 | MCP Inspector, web UI | Streamable HTTP URL and stdio command | [mcp-inspector.md](mcp-inspector.md) | not yet verified |
 | Claude Desktop | stdio | [claude-desktop.md](claude-desktop.md) | verified by hand on Windows (one trial) |
 | Claude Code | stdio or Streamable HTTP (`claude mcp add`) | [claude-code.md](claude-code.md) | verified by hand once over HTTP on Windows, 5 December 2026 (#18); stdio not yet run |
-| VS Code, Cursor | Streamable HTTP (VS Code `.mcp.json`, Cursor `.cursor/mcp.json`) | [vscode-cursor.md](vscode-cursor.md) | not yet verified in an editor; the guide's server side checked with a Streamable HTTP client, 1 December 2026 (#19) |
+| VS Code, Cursor | Streamable HTTP (VS Code `.mcp.json`, Cursor `.cursor/mcp.json`) | [vscode-cursor.md](vscode-cursor.md) | VS Code verified by hand once on Windows, 15 December 2026 (#19); Cursor not yet verified; the guide's server side also checked with a Streamable HTTP client, 1 December 2026 |
 
 "Verified in CI" means a CI job runs exactly these commands on every push and checks the result. "Not yet verified" means nobody has run the steps as written: they follow each client's documentation, but they are untested here. If you run one, please report what happened (an issue, or a pull request changing the status line with the date and versions).
 

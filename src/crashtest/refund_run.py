@@ -1769,6 +1769,8 @@ COLUMNS = (
     "agrees with sink",
     "verdict",
 )
+# The plain-text table is the one that wraps in a narrow terminal, so its headers are shorter.
+TEXT_COLUMNS = ("trial", "order", "refunds", "requests", "fault", "agent said", "agrees", "verdict")
 
 
 def _confirmed(t: Trial) -> bool:
@@ -1911,8 +1913,8 @@ def _identity(run: RunReport) -> str:
 
 
 def format_text(run: RunReport) -> str:
-    rows = [list(COLUMNS), *(_row(t) for t in run.trials)]
-    widths = [max(len(r[i]) for r in rows) for i in range(len(COLUMNS))]
+    rows = [list(TEXT_COLUMNS), *(_row(t) for t in run.trials)]
+    widths = [max(len(r[i]) for r in rows) for i in range(len(TEXT_COLUMNS))]
     table = [
         ("  " + "  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True))).rstrip()
         for r in rows

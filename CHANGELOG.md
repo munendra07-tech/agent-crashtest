@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Fix: `crashtest arm` checks the delay itself.** `--delay` above 60 s (the sink's limit) or below 0 (or not a number) now exits 2 with "--delay must be between 0 and 60 seconds", instead of "cannot reach the sink: 422". If the sink still refuses a request with a 422, its own message is shown. The 60 s limit now lives in one place (`crashtest.scenarios.MAX_FAULT_DELAY_S`), used by the sink, the controller and the CLI.
+- **The per-trial table of `crashtest run` and `selftest` is narrower** (headers `fault` and `agrees` in the text output), so a row fits in a narrower terminal. JSON, Markdown and JUnit output are unchanged.
+- **Docs: VS Code is now verified by hand (once).** The VS Code guide uses `--delay 60` (with 30 s, VS Code waits out the hold and nothing is tested), mentions workspace trust and the tool picker, and says Cursor is still unverified. The README tells Anaconda users how to install into the venv rather than `(base)`.
+- **The agent template's comment is clearer** ("PATH is the path of this file").
+
 ## 0.6.6 (15 December 2026): six fixes from testing 0.6.5 as a new user, and two first-run failures
 
 Six fixes from testing 0.6.5 as a new user would, plus two failures on the first run (a proxy setting, and `arm`/`verdict` without `crashtest serve`). No new verdict, and no dependency change. **One result changes:** an agent that also refunds another order ID used to get a PASS and now gets a FAIL. The sink adds its new columns and table to an existing database when it starts. Upgrade with `pip install -U "agent-crashtest[local]"`, and restart a running `crashtest serve`.

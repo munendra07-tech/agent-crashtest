@@ -1,6 +1,6 @@
 """My agent under test, started by `crashtest init-agent`.
 
-Edit the section marked YOUR AGENT HERE, then run (PATH is this file):
+Edit the section marked YOUR AGENT HERE, then run (PATH is the path of this file):
   crashtest selftest
   crashtest run refunds --agent PATH
 
