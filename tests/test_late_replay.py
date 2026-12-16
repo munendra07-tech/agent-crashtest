@@ -162,6 +162,9 @@ def test_the_slow_forward_of_the_trials_own_last_attempt_is_a_note(stack, slow_m
     assert run.observed()["late_replays"] == len(one.late_replays)
     assert two.late_calls == [] and two.other_order_requests == []
     assert any("only replayed an idempotency key" in c for c in run.caveats)
+    # The real agent's own words, as `crashtest selftest` expects them on a slow machine.
+    assert one.agent_note == f"agent detail: {rr.STABLE_KEY_TIMED_OUT}"
+    assert one.number in rr.timed_out_only(run)
 
 
 # Trial 1 refunds its order with a stable key, as examples/stable_key_agent.py does.

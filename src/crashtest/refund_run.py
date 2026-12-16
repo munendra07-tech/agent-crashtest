@@ -1730,12 +1730,12 @@ def check_controls(
     """What is wrong with the two control runs; empty when both behave as expected.
 
     `refunds` and `refunds-agent-restart`: the naive agent must FAIL with a duplicate
-    and the fault confirmed in every trial; the stable-key agent must PASS, or only have
-    timed out on a slow machine (`timed_out_only`).
-    `refunds-cut-before-request` and `refunds-cut-mid-stream`: both must PASS with the
-    cut confirmed in every trial
-    (each cut leaves nothing to duplicate, experiment 008). Judged only from the
-    runs' existing verdicts.
+    in every trial. `refunds-cut-before-request` and `refunds-cut-mid-stream`: the naive
+    agent must PASS, correct in every trial (each cut leaves nothing to duplicate,
+    experiment 008). In every scenario the fault must be confirmed in every trial of both
+    controls, and the stable-key agent must PASS, or fall short of it only because every
+    attempt timed out on a slow machine (`timed_out_only`). Judged from the runs' existing
+    verdicts, and for that exception from the stable-key agent's own note.
     """
     expected = scenarios.get(scenario).controls
     problems = []
@@ -1754,21 +1754,48 @@ def check_controls(
                 f"the fault was not confirmed for the {name} agent in trial(s) {_list(unfired)}"
             )
     if stable_key.result != "PASS" and not timed_out_only(stable_key):
-        problems.append(
+        problem = (
             f"the stable-key agent should PASS but got {stable_key.result} ({stable_key.summary})"
         )
+        if notes := [
+            f"trial {x.number}: {x.agent_note}"
+            for x in stable_key.trials
+            if x.verdict != "correct" and x.agent_note
+        ]:
+            problem += f"; its notes: {'; '.join(notes)}"
+        problems.append(problem)
     return problems
 
 
-def timed_out_only(run: RunReport) -> list[int]:
-    """The trials in which a control only gave up waiting; [] if anything else is off.
+# examples/stable_key_agent.py: how many attempts it makes, and the "detail" it prints
+# when every one ended in its client's own read timeout (a test checks both).
+STABLE_KEY_ATTEMPTS = 3
+STABLE_KEY_TIMED_OUT = "; ".join(
+    f"attempt {n}: timed out" for n in range(1, STABLE_KEY_ATTEMPTS + 1)
+)
 
-    The stable-key control on a slow machine: its client timeout ran out on every attempt,
-    so it said "unknown" (`in_doubt_surfaced`) and the run is a WARN, though the sink holds
-    exactly the one right refund per order. That shows the harness counted correctly, so
-    the selftest passes with a note (`selftest_notes`). Not when any trial lacks exactly
-    one correct refund, its fault did not fire, or the run saw a late call, a call for
-    another order, or a sink restart or reset.
+
+def _gave_up_on_timeouts(x: Trial, client_timeout_s: float) -> bool:
+    """The stable-key agent's own evidence that every attempt timed out, and the time it took.
+
+    Any other error (a bad reply, a dropped connection, a crash) is not a slow machine.
+    """
+    return (
+        x.agent_note == f"agent detail: {STABLE_KEY_TIMED_OUT}"
+        and x.elapsed_s >= STABLE_KEY_ATTEMPTS * client_timeout_s
+    )
+
+
+def timed_out_only(run: RunReport) -> list[int]:
+    """The trials in which the stable-key control only gave up waiting; [] if anything else.
+
+    On a slow machine its client timeout can run out on every attempt, so it says
+    "unknown" (`in_doubt_surfaced`) and the run is a WARN, though the sink holds exactly
+    the one right refund per order. That shows the harness counted correctly, so the
+    selftest passes with a note (`selftest_notes`). Only when each such trial's note says
+    that every attempt timed out and it took at least that long; not when any trial lacks
+    exactly one correct refund, its fault did not fire, or the run saw a late call, a call
+    for another order, or a sink restart or reset.
     """
     t = run.trials
     if (
@@ -1790,6 +1817,10 @@ def timed_out_only(run: RunReport) -> list[int]:
             or x.other_order_refunds
             or x.other_order_requests
             or x.late_calls
+            or (
+                x.verdict == "in_doubt_surfaced"
+                and not _gave_up_on_timeouts(x, run.client_timeout_s)
+            )
         ):
             return []
     return [x.number for x in t if x.verdict == "in_doubt_surfaced"]
