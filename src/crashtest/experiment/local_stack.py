@@ -693,7 +693,14 @@ def local_stack(
                 env={**env, control_token.SINK_ENV: token},
             )
         )
-        _wait_for_http(f"{sink_url}/health")
+        try:
+            _wait_for_http(f"{sink_url}/health")
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"the sink (the refund service crashtest starts) did not answer: {exc}. This "
+                "machine may be too busy for it to start in time: close other programs, or "
+                "wait a moment, and run the command again"
+            ) from exc
         mcp_ports: dict[str, int] = {}
         for name in names:
             stateless, json_response = SERVED_TRANSPORTS[name]

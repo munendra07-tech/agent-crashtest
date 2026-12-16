@@ -87,7 +87,7 @@ The variable `CRASHTEST_DATABASE_URL` works too. crashtest refuses a database th
    ```
 3. **Codespaces** (the button above): nothing to install.
 
-Before testing your agent, run `crashtest selftest`. It checks that the harness itself works on your machine, using the two example agents as controls (the unsafe one must FAIL with a duplicate in every trial, the safe one must PASS), and takes about 40 seconds:
+Before testing your agent, run `crashtest selftest`. It checks that the harness itself works on your machine, using the two example agents as controls (the unsafe one must FAIL with a duplicate in every trial, the safe one must PASS), and takes about 40 seconds. On a slow machine the safe agent may give up waiting for a reply; if the sink still holds exactly one refund per order, the selftest passes and adds a note saying so:
 
 ```powershell
 crashtest selftest

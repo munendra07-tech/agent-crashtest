@@ -337,6 +337,85 @@ def test_selftest_checks_both_controls(naive, safe, says):
         assert any(says in p for p in problems), problems
 
 
+# The stable-key agent gave up waiting (a slow machine); the sink holds the one refund.
+TIMED_OUT = {"client_report": "unknown", "verdict": "in_doubt_surfaced"}
+LATE = {"order_id": "ord-1", "idempotency_key": "x", "outcome": "replayed", "during_trial": 2}
+
+
+def test_a_stable_key_control_that_only_timed_out_passes_the_selftest_with_a_note():
+    safe = _report(_trial(), _trial(number=2, **TIMED_OUT), _trial(number=3, **TIMED_OUT))
+    assert safe.result == "WARN"  # `crashtest run` is unchanged
+    assert rr.check_controls(_report(_trial(**DUP)), safe) == []
+    assert rr.timed_out_only(safe) == [2, 3]
+    [note] = rr.selftest_notes(safe)
+    assert "trial(s) 2, 3" in note and "2 s client timeout" in note
+    assert "exactly one refund per order" in note
+    assert rr.selftest_notes(_report(_trial())) == []
+    # Late replays of the trial's own key are notes, not a reason to fail.
+    replayed = _report(_trial(**TIMED_OUT, late_replays=[LATE]))
+    assert rr.check_controls(_report(_trial(**DUP)), replayed) == []
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        DUP,  # a duplicate (FAIL)
+        {"refunds": 0},  # no refund, though it timed out
+        {"refunds": 0, "client_report": "done", "verdict": "lost"},  # done with no refund
+        {"payload_ok": False},
+        {"fault_fired": False},
+        {"late_calls": [LATE]},
+        {"other_order_requests": [{"order_id": "x", "idempotency_key": "x", "outcome": "x"}]},
+        MISMATCH,  # WARN for another reason
+    ],
+)
+def test_a_timed_out_stable_key_control_with_anything_else_still_fails(other):
+    safe = _report(_trial(**TIMED_OUT), _trial(number=2, **{**TIMED_OUT, **other}))
+    problems = rr.check_controls(_report(_trial(**DUP)), safe)
+    assert any("should PASS but got" in p for p in problems), problems
+    assert rr.timed_out_only(safe) == [] and rr.selftest_notes(safe) == []
+
+
+@pytest.mark.parametrize("flag", ["sink_restarted", "sink_reset", "unattributed_requests"])
+def test_a_timed_out_stable_key_control_beside_a_sink_problem_still_fails(flag):
+    run = rr.RunReport(
+        agent="mine.py",
+        trials=[_trial(**TIMED_OUT)],
+        client_timeout_s=2.0,
+        fault_delay_s=5.0,
+        amount_cents=2500,
+    )
+    setattr(run, flag, [LATE] if flag == "unattributed_requests" else True)
+    safe = rr.summarise(run)
+    assert rr.check_controls(_report(_trial(**DUP)), safe) != []
+    assert rr.timed_out_only(safe) == []
+
+
+def test_the_naive_control_gets_no_such_allowance():
+    timed_out = _report(_trial(**TIMED_OUT))
+    problems = rr.check_controls(timed_out, _report(_trial()))
+    assert any("naive retry agent should FAIL but got WARN" in p for p in problems), problems
+    assert any("no duplicate in trial(s) 1" in p for p in problems), problems
+
+
+def test_selftest_prints_the_note_and_exits_0(monkeypatch, capsys):
+    fake_stack = type("S", (), {"mcp_url": "m", "sink_url": "s", "control_token": "t"})()
+    monkeypatch.setattr(cli, "_start_stack", lambda data_dir, cleanup, *transports: fake_stack)
+    monkeypatch.setattr(
+        rr,
+        "run_refunds",
+        lambda **kw: (
+            _report(_trial(**DUP))
+            if kw["agent"] == "naive"
+            else _report(_trial(), _trial(number=2, **TIMED_OUT))
+        ),
+    )
+    assert cli.main(["selftest"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(rr.SELFTEST_PASSED)
+    assert "gave up waiting in trial(s) 2" in out and "FAILED" not in out
+
+
 def test_selftest_end_to_end(tmp_path, monkeypatch, capsys):
     pytest.importorskip("pgserver")
     monkeypatch.chdir(tmp_path)

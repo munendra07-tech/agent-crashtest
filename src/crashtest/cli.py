@@ -557,6 +557,8 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     problems = rr.check_controls(runs["naive"], runs["stable_key"], args.scenario)
     if not problems:
         print(rr.selftest_passed(args.scenario))
+        for note in rr.selftest_notes(runs["stable_key"]):
+            print(f"  {note}")
         return 0
     print("selftest FAILED: the harness, not your agent, is at fault on this machine.")
     for problem in problems:
@@ -900,8 +902,10 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Run `crashtest run refunds` with both example agents as controls: the naive "
             "agent must FAIL, with a duplicate and the fault confirmed in every trial; the "
-            "stable-key agent must PASS. Exit codes: 0 both controls behave as expected; "
-            "1 a control misbehaves (the harness is at fault); 2 an environment error."
+            "stable-key agent must PASS (on a slow machine, trials in which it only gave up "
+            "waiting, with exactly one refund in the sink, pass with a note). Exit codes: "
+            "0 both controls behave as expected; 1 a control misbehaves (the harness is at "
+            "fault); 2 an environment error."
         ),
     )
     selftest.add_argument("--trials", type=int, default=3, help="trials per control (default 3)")

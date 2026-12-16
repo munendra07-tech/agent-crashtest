@@ -1730,7 +1730,8 @@ def check_controls(
     """What is wrong with the two control runs; empty when both behave as expected.
 
     `refunds` and `refunds-agent-restart`: the naive agent must FAIL with a duplicate
-    and the fault confirmed in every trial; the stable-key agent must PASS.
+    and the fault confirmed in every trial; the stable-key agent must PASS, or only have
+    timed out on a slow machine (`timed_out_only`).
     `refunds-cut-before-request` and `refunds-cut-mid-stream`: both must PASS with the
     cut confirmed in every trial
     (each cut leaves nothing to duplicate, experiment 008). Judged only from the
@@ -1752,11 +1753,63 @@ def check_controls(
             problems.append(
                 f"the fault was not confirmed for the {name} agent in trial(s) {_list(unfired)}"
             )
-    if stable_key.result != "PASS":
+    if stable_key.result != "PASS" and not timed_out_only(stable_key):
         problems.append(
             f"the stable-key agent should PASS but got {stable_key.result} ({stable_key.summary})"
         )
     return problems
+
+
+def timed_out_only(run: RunReport) -> list[int]:
+    """The trials in which a control only gave up waiting; [] if anything else is off.
+
+    The stable-key control on a slow machine: its client timeout ran out on every attempt,
+    so it said "unknown" (`in_doubt_surfaced`) and the run is a WARN, though the sink holds
+    exactly the one right refund per order. That shows the harness counted correctly, so
+    the selftest passes with a note (`selftest_notes`). Not when any trial lacks exactly
+    one correct refund, its fault did not fire, or the run saw a late call, a call for
+    another order, or a sink restart or reset.
+    """
+    t = run.trials
+    if (
+        run.result != "WARN"
+        or run.sink_restarted
+        or run.sink_reset
+        or run.unattributed_refunds
+        or run.unattributed_requests
+    ):
+        return []
+    for x in t:
+        if (
+            x.verdict not in ("correct", "in_doubt_surfaced")
+            or (x.verdict == "in_doubt_surfaced") != (x.client_report == "unknown")
+            or x.refunds != 1
+            or not x.payload_ok
+            or not x.fault_fired
+            or not x.report_matches_sink
+            or x.other_order_refunds
+            or x.other_order_requests
+            or x.late_calls
+        ):
+            return []
+    return [x.number for x in t if x.verdict == "in_doubt_surfaced"]
+
+
+SELFTEST_TIMED_OUT_NOTE = (
+    "note: the stable-key agent gave up waiting in trial(s) {trials} (this machine was "
+    "slow: its {timeout:g} s client timeout ran out before the reply), but the sink held "
+    "exactly one refund per order, so the harness counted correctly. Your own agent may see "
+    "the same timeouts here; a longer --client-timeout in `crashtest run` avoids them."
+)
+
+
+def selftest_notes(stable_key: RunReport) -> list[str]:
+    """What a passing selftest should still say about the stable-key control."""
+    if late := timed_out_only(stable_key):
+        return [
+            SELFTEST_TIMED_OUT_NOTE.format(trials=_list(late), timeout=stable_key.client_timeout_s)
+        ]
+    return []
 
 
 # --- formats ---------------------------------------------------------------------
