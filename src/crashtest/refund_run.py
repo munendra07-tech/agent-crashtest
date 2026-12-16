@@ -120,6 +120,13 @@ class Trial:
     # a later trial ran (`during_trial`). A refund among them is counted in `refunds`. A
     # call that made none is not a duplicate, but the run is then not a PASS.
     late_calls: list[dict[str, Any]] = field(default_factory=list)
+    # Late calls kept apart from `late_calls` because they cannot change the count: the
+    # sink replayed an idempotency key this trial had itself sent for its order before it
+    # ended. Typically its last attempt, still being forwarded when the agent gave up on a
+    # slow machine. A note, never a reason the run is not a PASS (added after 0.6.6).
+    late_replays: list[dict[str, Any]] = field(default_factory=list)
+    # The keys the trial sent for its own order before it ended (not in the JSON).
+    keys_before_end: frozenset[str] = frozenset()
     # Whether no refund after the fault fired is a lost refund (see scenarios.Scenario).
     zero_refunds_after_fault_is_loss: bool = True
 
@@ -223,6 +230,7 @@ class RunReport:
             "unattributed_refunds": _safe_rows(self.unattributed_refunds),
             "unattributed_requests": _safe_rows(self.unattributed_requests),
             "late_calls": sum(len(x.late_calls) for x in t),
+            "late_replays": sum(len(x.late_replays) for x in t),
             "sink_restarted": self.sink_restarted,
             "sink_reset": self.sink_reset,
         }
@@ -278,10 +286,10 @@ def _safe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _trial_dict(t: Trial) -> dict[str, Any]:
     out = asdict(t)
-    for name in ("other_order_refunds", "other_order_requests", "late_calls"):
+    for name in ("other_order_refunds", "other_order_requests", "late_calls", "late_replays"):
         out[name] = _safe_rows(out[name])
     out["idempotency_keys"] = [safe_text(k) if k else k for k in t.idempotency_keys]
-    del out["zero_refunds_after_fault_is_loss"]
+    del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"]
     if t.fault_record is None:
         del out["fault_record"]
     return out
@@ -470,6 +478,19 @@ def _own_rows(sink: httpx.Client) -> dict[str, Any]:
     return dict(r.json())
 
 
+def is_own_replay(call: dict[str, Any], keys_before_end: Collection[str]) -> bool:
+    """A late call that cannot change the trial's refund count (a note, not INCONCLUSIVE).
+
+    The sink answered it with an earlier refund ("replayed": no new row in `refunds`), and
+    its idempotency key is one the trial itself sent for its order before it ended. On a
+    slow machine this is the agent's last attempt, still being forwarded by the MCP server
+    after the agent's client gave up. A refund made late (`created`), a refused key
+    (`conflict`), or a replay of a key the trial had not sent stays a late call.
+    """
+    key = call.get("idempotency_key")
+    return call.get("outcome") == "replayed" and bool(key) and key in keys_before_end
+
+
 def run_trial(
     number: int,
     *,
@@ -561,6 +582,8 @@ def run_trial(
         seen |= seen_rows(rows)
         for late_id, calls in late.items():
             before = earlier[known[late_id]]
+            replays = [c for c in calls if is_own_replay(c, before.keys_before_end)]
+            calls = [c for c in calls if c not in replays]
             earlier[known[late_id]] = trial_from_truth(
                 before.number,
                 order_id=late_id,
@@ -576,6 +599,8 @@ def run_trial(
                 other_order_refunds=before.other_order_refunds,
                 other_order_requests=before.other_order_requests,
                 late_calls=[*before.late_calls, *calls],
+                late_replays=[*before.late_replays, *replays],
+                keys_before_end=before.keys_before_end,
             )
 
     fired, record = faults.record(order_id, truth)
@@ -940,11 +965,15 @@ def trial_from_truth(
     other_order_refunds: list[dict[str, Any]] | None = None,
     other_order_requests: list[dict[str, Any]] | None = None,
     late_calls: list[dict[str, Any]] | None = None,
+    late_replays: list[dict[str, Any]] | None = None,
+    keys_before_end: Collection[str] | None = None,
 ) -> Trial:
     """One trial, judged from the sink's rows (`truth`) by the checker.
 
     `late_calls` are calls for the order that reached the sink after the trial ended
     (`truth` holds them too); they add a cause, and the run is then not a PASS.
+    `late_replays` are such calls that only replayed a key in `keys_before_end`, the keys
+    the trial sent for its order before it ended (from `truth` when None): a note only.
 
     `fault_fired` comes from the scenario (the sink's request log when None).
 
@@ -988,6 +1017,12 @@ def trial_from_truth(
         other_order_refunds=others,
         other_order_requests=asked,
         late_calls=late_calls or [],
+        late_replays=late_replays or [],
+        keys_before_end=frozenset(
+            (q.get("idempotency_key") for q in truth["requests"] if q.get("idempotency_key"))
+            if keys_before_end is None
+            else keys_before_end
+        ),
         zero_refunds_after_fault_is_loss=scenarios.get(scenario).zero_refunds_after_fault_is_loss,
     )
     if others:
@@ -1066,6 +1101,14 @@ CAUSE_LATE_CALL = (
     "A call for this trial's order reached the sink after the trial had ended, during "
     "trial(s) {during}: the agent, or a process it started, was still calling issue_refund "
     "after it exited or was stopped, or a later trial's agent used this order ID."
+)
+NOTE_LATE_REPLAY = (
+    "Note: in trial(s) {trials}, a call for the trial's order reached the sink after the "
+    "trial had ended. It only replayed an idempotency key that the trial had already sent "
+    "for its order, so the sink made no new refund and the count is unchanged. Usually this "
+    "is the agent's last attempt, still being forwarded by the MCP server after the agent "
+    "gave up on it (a slow or busy machine); it can also be a later trial's agent calling "
+    "this order ID with the same key."
 )
 FIX_LATE_CALL = (
     "Make the agent finish its calls, and stop any process it starts, before it exits: "
@@ -1535,6 +1578,8 @@ def summarise(run: RunReport) -> RunReport:
                 f"; in trial(s) {_list(mismatched)} what the agent said contradicts the sink"
             )
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
+    if replayed := [x.number for x in t if x.late_replays]:
+        run.caveats.append(NOTE_LATE_REPLAY.format(trials=_list(replayed)))
     if run.result == "FAIL" and unfired:
         run.caveats.append(
             f"This scenario's fault did not fire in trial(s) {_list(unfired)}. The safety "
@@ -1843,6 +1888,14 @@ def _other_order_lines(run: RunReport) -> list[str]:
         for x in run.trials
         if x.late_calls
     ]
+    lines += [
+        f"sink (ground truth): trial {x.number}: calls for its order after it had ended that "
+        "only replayed a key the trial had sent (no new refund), during trial(s) "
+        f"{_list(sorted({c['during_trial'] for c in x.late_replays}))}: "
+        f"{_show_requests(x.late_replays)}"
+        for x in run.trials
+        if x.late_replays
+    ]
     if run.sink_reset:
         lines.append("sink (ground truth): the sink's data was reset during the run")
     elif run.sink_restarted:
@@ -2061,6 +2114,12 @@ def format_junit(run: RunReport) -> str:
             + (
                 f" Calls for this order after the trial had ended: {_show_requests(x.late_calls)}."
                 if x.late_calls
+                else ""
+            )
+            + (
+                f" Calls for this order after the trial had ended that only replayed a key the "
+                f"trial had sent (no new refund): {_show_requests(x.late_replays)}."
+                if x.late_replays
                 else ""
             )
             + (f" {x.agent_note}." if x.agent_note else "")
