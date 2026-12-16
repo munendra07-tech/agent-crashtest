@@ -242,6 +242,13 @@ def check_fixed_ports(sink_port: int | None, mcp_port: int | None) -> None:
         _ISSUED_PORTS.add(port)  # so _free_port never hands it to another server
 
 
+# Said when a server of the local stack does not start in time.
+TOO_BUSY = (
+    "This machine may be too busy for it to start in time: close other programs, or wait a "
+    "moment, and run the command again"
+)
+
+
 def _wait_for_http(url: str, timeout_s: float = 30.0) -> None:
     deadline = time.monotonic() + timeout_s
     last_error: Exception | None = None
@@ -697,9 +704,7 @@ def local_stack(
             _wait_for_http(f"{sink_url}/health")
         except RuntimeError as exc:
             raise RuntimeError(
-                f"the sink (the refund service crashtest starts) did not answer: {exc}. This "
-                "machine may be too busy for it to start in time: close other programs, or "
-                "wait a moment, and run the command again"
+                f"the sink (the refund service crashtest starts) did not answer: {exc}. {TOO_BUSY}"
             ) from exc
         mcp_ports: dict[str, int] = {}
         for name in names:
@@ -721,7 +726,13 @@ def local_stack(
                 )
             )
         for port in mcp_ports.values():
-            _wait_for_port(port)
+            try:
+                _wait_for_port(port)
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"the MCP server (the refund tool crashtest starts) did not start: {exc}. "
+                    + TOO_BUSY
+                ) from exc
         mcp_urls = {name: f"http://127.0.0.1:{port}/mcp" for name, port in mcp_ports.items()}
         yield Stack(
             sink_url=sink_url,
