@@ -331,3 +331,24 @@ def test_late_replays_are_redacted_and_change_no_result():
     assert "keys_before_end" not in per_trial
     assert data["observed"]["late_replays"] == 1 and data["observed"]["late_calls"] == 0
     assert data["caveats"] == run.caveats
+
+
+def test_a_later_trial_that_calls_only_the_earlier_order_is_not_a_pass(stack, tmp_path):
+    """Trial 2 refunds trial 1's order, under trial 1's own key, and never its own.
+
+    Trial 1 only gets a note. Trial 2's order has no refund though the agent said done
+    (`lost`), and its fault never fired, so the run is INCONCLUSIVE, as in 0.6.6: no
+    refund is a safety failure only after the fault fired (Trial.safety_failure).
+    """
+    stray = _post(stack.sink_url, "'refund-' + order")
+    run = _stray_run(
+        stack, tmp_path, f"{stray}; print(json.dumps({{'report': 'done'}})); raise SystemExit"
+    )
+    one, two = run.trials
+    assert one.late_calls == [] and [c["outcome"] for c in one.late_replays] == ["replayed"]
+    assert (two.refunds, two.requests, two.client_report) == (0, 0, "done")
+    assert two.verdict == "lost" and not two.report_matches_sink
+    assert (two.fault_fired, two.safety_failure) == (False, False)
+    assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3), run.summary
+    assert "the fault did not fire in trial(s) 2" in run.summary
+    assert ET.fromstring(rr.format_junit(run)).get("failures") == "1"
