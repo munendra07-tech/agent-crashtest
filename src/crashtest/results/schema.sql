@@ -3,6 +3,14 @@
 -- them, so that runs of different experiments can be queried side by side.
 -- Loading is idempotent, and a file whose contents changed is refused.
 
+-- One loader at a time runs this file, for the reason given in sink/schema.sql. The number
+-- is "ctresl" in ASCII; it differs from the sink's, whose tables are separate.
+-- No isolation level is set here: this file writes no rows, and a caller may already have
+-- run a query in its transaction, after which the level cannot change.
+SET LOCAL lock_timeout = '20s';
+SELECT pg_advisory_xact_lock(109351786607468);
+SET LOCAL lock_timeout TO DEFAULT;
+
 CREATE SCHEMA IF NOT EXISTS results;
 
 CREATE TABLE IF NOT EXISTS results.runs (
