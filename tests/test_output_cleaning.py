@@ -49,11 +49,26 @@ def test_a_lone_u009b_or_esc_does_not_eat_the_next_letter():
     assert rr.printable("\x9b1;32mgreen\x9b0m") == "green"
 
 
+# Shown (Persian words and emoji break without them), but not read when looking for secrets.
+KEPT = {"\u200c", "\u200d", *map(chr, range(0xFE00, 0xFE10))}
+
+
+def test_joiners_and_variation_selectors_are_kept_and_hide_nothing():
+    for c in sorted(KEPT):
+        assert rr.printable(f"a{c}b") == f"a{c}b"
+        for text in (f"pass{c}word: hunter2secret", f"sk-aB3dE5gH{c}7jK9mN1pQ2rS"):
+            out = rr.safe_text(text)
+            assert "hunter2" not in out and "7jK9mN" not in out, (ascii(c), ascii(out))
+    persian = "\u0646\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    emoji = "\U0001f468\u200d\U0001f469 \u26a0\ufe0f"
+    assert rr.safe_text(f"{persian} {emoji}") == f"{persian} {emoji}"
+
+
 def test_every_unicode_format_character_is_removed():
     """The list in `printable` against the Unicode database of this Python."""
     cf = [chr(c) for c in range(sys.maxunicode + 1) if unicodedata.category(chr(c)) == "Cf"]
     assert cf
-    left = [f"U+{ord(c):04X}" for c in cf if rr.printable(f"a{c}b") != "ab"]
+    left = [f"U+{ord(c):04X}" for c in cf if c not in KEPT and rr.printable(f"a{c}b") != "ab"]
     assert not left, left
 
 
@@ -71,11 +86,12 @@ def test_every_default_ignorable_character_is_removed():
         f"U+{c:04X}"
         for lo, hi in DEFAULT_IGNORABLE
         for c in range(lo, hi + 1)
-        if rr.printable(f"a{chr(c)}b") != "ab"
+        if chr(c) not in KEPT and rr.printable(f"a{chr(c)}b") != "ab"
     ]
     assert not left, left[:10]
     for c in ("\u034f", "\ufe0f", "\U000e0100", "\u180b", "\u17b4", "\u115f", "\u3164", "\uffa0"):
-        assert rr.safe_text(f"pass{c}word: hunter2secret") == "password: ***"
+        shown = c if c in KEPT else ""
+        assert rr.safe_text(f"pass{c}word: hunter2secret") == f"pass{shown}word: ***"
 
 
 def test_a_bidi_override_cannot_reverse_report_text():
@@ -332,6 +348,153 @@ def test_without_the_second_reading_secrets_show(monkeypatch):
     monkeypatch.setattr(rr, "_b_spans", lambda view, secrets: [])
     leaked = [t for t, secret in CASES if secret in rr.safe_text(t)]
     assert len(leaked) >= 10, leaked
+
+
+# An escape put in at any place in a label or a key's prefix takes the character after it
+# (and, when that is not a letter, more): no part of the value may show.
+FORMS = ["\x1b[", "\x1b[1", "\x1b[1;31", "\x1b(", "\x1b%", "\x9b1"]
+_V = "Qz7Qz7Qz7Qz7Qz7Qz7Qz7Qz7Qz7Qz7Qz7Qz7"  # 36 characters, enough for every format
+SWEPT = [  # (label or prefix the pattern needs, the rest of it, the secret)
+    *[(f"{name}: ", _V, _V) for name in ("api_key", "api-key", "access_key", "secret")],
+    *[(f"{name}=", _V, _V) for name in ("token", "password", "passwd", "pwd")],
+    ('password: "', f'{_V}"', _V),
+    ('"token": "', f'{_V}"', _V),
+    *[(f"{word} ", _V, _V) for word in ("Bearer", "Basic", "Token")],
+    *[
+        (prefix, _V[:n], _V[:n])
+        for prefix, n in [
+            ("sk-", 24), ("ghp_", 36), ("gho_", 36), ("ghu_", 36), ("ghs_", 36), ("ghr_", 36),
+            ("github_pat_", 30), ("xoxb-", 24), ("xoxa-", 24), ("xoxp-", 24), ("xoxr-", 24),
+            ("xoxs-", 24), ("AIza", 35), ("sk_live_", 24), ("sk_test_", 24), ("rk_live_", 24),
+            ("hf_", 30),
+        ]
+    ],  # fmt: skip
+    ("AKIA", "QZ7QZ7QZ7QZ7QZ7Q", "QZ7QZ7QZ7QZ7QZ7Q"),
+    ("eyJ", f"{_V[:12]}.eyJ{_V[:12]}.{_V[:12]}", _V[:12]),
+    ("postgres://admin:", f"{_V}@db:5432/x", _V),
+    ("-----BEGIN RSA PRIVATE KEY-----", f"\n{_V}\n-----END RSA PRIVATE KEY-----", _V),
+]  # fmt: skip
+
+
+def _swept(prefix: str, rest: str) -> list[str]:
+    """The text with each form of escape at each place in the prefix."""
+    return [
+        f"{prefix[:i]}{form}{prefix[i:]}{rest}" for form in FORMS for i in range(len(prefix) + 1)
+    ]
+
+
+def _shows(text: str, secret: str) -> bool:
+    out = rr.safe_text(text)
+    return any(secret[i : i + 6] in out for i in range(len(secret) - 5))
+
+
+@pytest.mark.parametrize("prefix,rest,secret", SWEPT, ids=[repr(c[0]) for c in SWEPT])
+def test_no_escape_anywhere_in_a_label_shows_the_value(prefix, rest, secret):
+    assert not _shows(prefix + rest, secret), "the case itself is not recognised"
+    assert [ascii(t) for t in _swept(prefix, rest) if _shows(t, secret)] == []
+
+
+@pytest.mark.parametrize("text", [
+    "pass\x1b[1word: hunter2secret",
+    "pass\x9b1word: hunter2secret",
+    "pass\x1b(word: hunter2secret",
+    "pass\x1b[?1word: hunter2secret",
+])  # fmt: skip
+def test_an_escape_with_junk_in_a_label(text):
+    for way, out in _every_way_in(text).items():
+        assert "hunter2secret" not in out, way
+
+
+@pytest.mark.parametrize("reading", ["final", "parameters", "bare"])
+def test_without_a_reading_of_escapes_secrets_show(monkeypatch, reading):
+    texts = [(t, secret) for prefix, rest, secret in SWEPT for t in _swept(prefix, rest)]
+    texts += [("pass\x1b[?1word: hunter2secret", "hunter2secret")]
+    texts += [("\x1b[password\x1b[0m: hunter2secret", "hunter2secret")]
+    monkeypatch.delitem(rr._READINGS, reading)
+    assert [t for t, secret in texts if _shows(t, secret)]
+
+
+# --- what 0.6.6 masked stays masked, and what else the review found -----------------
+
+E = "Zq7Lm2Xv9RtK4wYb"
+KEY = "sk-proj-abcdefghij0123456789"
+
+
+@pytest.mark.parametrize("text,secret", [
+    (f"agent\x00--key\x00{KEY}", "abcdefghij"),
+    ("id\x00AKIAABCDEFGHIJKLMNOP\x00next", "ABCDEFGHIJ"),
+    (f"key\u200b{KEY}", "abcdefghij"),
+    (f"page1\x0c{KEY}", "abcdefghij"),
+    (f"error\x85{KEY}", "abcdefghij"),
+    ("Bearer\x85abcdefgh12345", "abcdefgh12345"),
+    (f"\u0645\u0641\u062a\u0627\u062d\u200f{KEY}", "abcdefghij"),
+    ('password: "eyJ' + "a" * 200 + ".eyJ" + "b" * 100 + "." + "c" * 40 + ' horse battery"',
+     "horse"),
+    ("\x1b[password\x1b[0m: hunter2secret", "hunter2"),
+    (f"err\x1b[31m{KEY}", "abcdefghij"),
+    *[(f"connecting: {glued}postgres://app:hunter2secret@db/x", "hunter2")
+      for glued in ("--", "+", "see ...", "2026-12-18-", "1.", "url:+", "-", "x-", "error-")],
+])  # fmt: skip
+def test_review_cases(text, secret):
+    for way, out in _every_way_in(text).items():
+        assert secret not in out, (way, ascii(out))
+
+
+@pytest.mark.parametrize("value,text", [
+    ("hunter2pass\r", "bad key 'hunter2pass\r'"),
+    ("hunter2pass\r", "bad key hunter2pass\r\nbye"),
+    ("line-one\r\nline-two", "login failed for line-one\r\nline-two"),
+    ("line-one\r\nline-two", "login failed for line-one\nline-two"),  # as a pipe is read
+    ("hunter2pass\r", "bad key hunter2pass\nbye"),
+    ("pw\u2028longvalue", "v pw\u2028longvalue"),
+    ("pw\u200blongvalue", "v pw\u200blongvalue"),
+    (E, "value Zq7Lm2Xv\x1b[9RtK4wYb end"),  # only the second reading sees it
+    (E, f"keys: {E}sk-aB3dE5gH7jK9mN1pQ"),
+    (E, f"{E}Bearer abcdefgh12345678"),
+])  # fmt: skip
+def test_environment_values(monkeypatch, value, text):
+    monkeypatch.setenv("MY_API_KEY", value)
+    for way, out in _every_way_in(text).items():
+        for secret in ("hunter2", "line-one", "line-two", "longvalue", "Zq7Lm2", "K4wYb",
+                       "aB3dE5gH", "abcdefgh1234"):  # fmt: skip
+            assert secret not in out, (way, ascii(out))
+
+
+def test_overlapping_environment_values(monkeypatch):
+    monkeypatch.setenv("A_KEY", "abcdefgh")
+    monkeypatch.setenv("B_KEY", "ghIJKLMNOPQRST")
+    assert "IJKLMN" not in rr.safe_text("x abcdefghIJKLMNOPQRST y")
+
+
+@pytest.mark.parametrize("lines", [10, 400, 3000])  # the key is masked 8 KiB far
+def test_a_mention_of_a_key_does_not_hide_the_error_far_after_it(lines):
+    text = (
+        "warning: key must start with -----BEGIN PRIVATE KEY-----\n"
+        + "INFO retrying the request now\n" * lines
+        + "ValueError: refund failed for order 42"
+    )
+    out = rr._tail_of(text)
+    if lines == 10:
+        assert out.endswith("-----BEGIN PRIVATE KEY") or "***" in out
+    else:
+        assert out.endswith("ValueError: refund failed for order 42")
+
+
+@pytest.mark.parametrize("line", ["=" * 70, "a1b2c3d4" * 8])
+def test_separators_and_digests_are_not_a_key_body(line):
+    out = rr._tail_of((line + "\n") * (rr.RAW_WINDOW // len(line) + 100) + "KeyboardInterrupt")
+    assert out.endswith("KeyboardInterrupt")
+
+
+@pytest.mark.parametrize("command", ["##[error]boom", "##[add-mask]x", "##[stop-commands]t",
+                                     "#\u200d#\ufe0f[error]boom", "###[group]"])  # fmt: skip
+def test_no_old_form_of_workflow_command_in_the_text(command):
+    note = f"agent detail: before {command}\nand {command}"
+    report = _report(_trial(agent_note=note))
+    report.summary = command
+    text = rr.format_text(report) + rr.log_safe(f"the problem: {note}; {command}")
+    assert "##[" not in text.replace("\u200d", "").replace("\ufe0f", "")
+    assert all(x.lstrip().startswith("|") for x in rr.log_safe("a\n::error::b").split("\n")[1:])
 
 
 # --- redact itself ---------------------------------------------------------------------

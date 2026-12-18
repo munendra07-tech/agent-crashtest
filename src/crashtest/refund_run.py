@@ -317,6 +317,18 @@ def _shown(text: str) -> str:
     return _SHOWN.get()(text)
 
 
+# GitHub Actions reads the old form "##[command]" anywhere in a line, and its search for
+# it can pass over zero-width characters.
+_OLD_COMMAND = re.compile(r"#[\u200c\u200d\ufe00-\ufe0f]*#[\u200c\u200d\ufe00-\ufe0f]*\[")
+
+
+def log_safe(text: str) -> str:
+    """Text for a terminal that may be a CI log: no "##[", and no line after the first
+    that starts with anything but the "  | " marker."""
+    first, *rest = _OLD_COMMAND.sub("## [", text).splitlines() or [""]
+    return "\n".join([first, *(x if x.startswith("  | ") else f"  | {x}" for x in rest)])
+
+
 def _indented(text: str) -> str:
     """Text report: a note of many lines goes on, each line after the first marked with
     "  | ", so that none starts with anything the agent chose. (The CI log of GitHub
@@ -394,9 +406,11 @@ def _agent_detail(stdout: str, limit: int = 300) -> str:
 # - But a terminal reads the last byte of "ESC [ p" as part of the escape, and a CR or a
 #   zero-width character can sit in the middle of a label, so `password: x` can be there
 #   without being recognised once it is cleaned ("assword: x", "pass\nword: x"). So the
-#   text is also read a second way, only for finding secrets: with every byte but the
-#   control characters and the introducers of escapes kept, and a CR removed so that the
-#   lines join. Whatever `redact` finds in either is masked in the first.
+#   text is also read other ways, only for finding secrets: with control characters and
+#   the introducers of escapes removed, a CR included so that the lines join, and of what
+#   else an escape holds either everything, or only its last byte, or all after its
+#   numeric parameters, or the last byte of only a bare one (`_READINGS`). It is also
+#   read as crashtest 0.6.6 cleaned it. What `redact` finds in any is masked in the first.
 
 # Characters with no width or no visible effect: Unicode's Default_Ignorable_Code_Point and
 # format (Cf) characters, such as the zero-width space, the soft hyphen, variation
@@ -417,8 +431,13 @@ _TOKEN = re.compile(
     # OSC (titles, links), DCS and other strings:
     r"|(?P<block>(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)"
     r"|\x1b[PX^_][^\x1b\x9c]*(?:\x1b\\|\x9c))"
+    # An escape that never ends, as before a quote or a newline. Only its ESC is not shown.
+    r"|(?P<broken>\x1b\[[0-?]*[ -/]*|\x9b(?=[0-?]|[ -/])[0-?]*[ -/]*|\x1b[ -/]+)"
     r"|(?P<cr>\r(?!\n))"  # a bare CR: a newline (a CRLF is a newline too: its CR is "gone")
     r"|(?P<newline>[\u2028\u2029])"
+    # Zero-width joiners and variation selectors: shown, as Persian words and emoji need
+    # them, but not read when looking for secrets.
+    r"|(?P<joiner>[\u200c\u200d\ufe00-\ufe0f])"
     # Control characters: C0 but tab and newline, DEL, C1 (such as NEL):
     rf"|(?P<gone>[\x00-\x08\x0b-\x1f\x7f-\x9f{_INVISIBLE}])"
 )
@@ -448,35 +467,111 @@ class _View:
         )
 
 
-def _views(text: str) -> tuple[_View, _View]:
-    """The text as the report shows it, and as it is read for secrets (see above)."""
+_PARAMS = re.compile(r"[0-9;]*")  # the parameters an escape usually has
+
+
+def _past_introducer(text: str, kind: str, start: int, end: int) -> int:
+    return start + (2 if text.startswith("\x1b[", start) else 1)
+
+
+def _final_byte(text: str, kind: str, start: int, end: int) -> int:
+    return end if kind == "broken" else end - 1
+
+
+def _past_parameters(text: str, kind: str, start: int, end: int) -> int:
+    if text.startswith(("\x1b[", "\x9b"), start):
+        m = _PARAMS.match(text, _past_introducer(text, kind, start, end))
+        assert m  # it can match nothing
+        return m.end()
+    return end - 1 if kind == "two" else start + 2
+
+
+def _bare_final_byte(text: str, kind: str, start: int, end: int) -> int:
+    bare = end - start == (3 if text.startswith("\x1b[", start) else 2) and kind != "broken"
+    return end - 1 if bare else end
+
+
+# The ways an escape is read when looking for secrets: each says from where its bytes are
+# kept. All are needed, as which of them were meant as text cannot be known.
+_READINGS = {
+    "introducer": _past_introducer,  # "ESC [ -----BEGIN"
+    "final": _final_byte,  # "pass ESC [ 1 word"
+    "parameters": _past_parameters,  # "password ESC [ 1 : x"
+    "bare": _bare_final_byte,  # "ESC [ password ESC [ 0 m : x", the second a colour
+}
+
+
+def _views(text: str) -> tuple[_View, list[_View]]:
+    """The text as the report shows it, and the ways it is read for secrets (see above)."""
     shown: list[str] = []
     shown_at: list[int] = []
-    read: list[str] = []
-    read_at: list[int] = []
+    reads: list[tuple[list[str], list[int]]] = [([], []) for _ in _READINGS]
+    keeps = list(_READINGS.values())
     last = 0
     for m in _TOKEN.finditer(text):
         start, end = m.span()
         if start > last:
-            shown.append(text[last:start])
+            plain = text[last:start]
+            shown.append(plain)
             shown_at.append(last)
-            read.append(text[last:start])
-            read_at.append(last)
+            for parts, at in reads:
+                parts.append(plain)
+                at.append(last)
         last = end
         kind = m.lastgroup
-        if kind == "cr" or kind == "newline":
+        if kind == "joiner":
+            shown.append(text[start:end])
+            shown_at.append(start)
+        elif kind == "cr" or kind == "newline":
             shown.append("\n")
             shown_at.append(start)
-        elif kind in ("csi", "csi8", "charset", "two"):  # all but the introducer
-            skip = 2 if kind == "csi" else 1
-            read.append(text[start + skip : end])
-            read_at.append(start + skip)
+        elif kind in ("csi", "csi8", "charset", "two", "broken"):
+            if kind == "broken":  # what follows the ESC is shown, as any text is
+                shown.append(text[start + 1 : end])
+                shown_at.append(start + 1)
+            for keep, (parts, at) in zip(keeps, reads, strict=True):
+                i = keep(text, kind, start, end)
+                parts.append(text[i:end])
+                at.append(i)
     if last < len(text):
-        shown.append(text[last:])
+        plain = text[last:]
+        shown.append(plain)
         shown_at.append(last)
-        read.append(text[last:])
-        read_at.append(last)
-    return _View(shown, shown_at), _View(read, read_at)
+        for parts, at in reads:
+            parts.append(plain)
+            at.append(last)
+    return _View(shown, shown_at), [_View(parts, at) for parts, at in reads]
+
+
+# How crashtest 0.6.6 cleaned: escapes out, and what XML cannot hold as U+FFFD (CR and C1
+# controls stayed). Text read that way is looked through too, so that nothing it masked
+# shows now: a removed character can glue a key to the word before it ("key" NUL "sk-...").
+_ANSI_066 = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)"
+    r"|\x1b[PX^_][^\x1b\x9c]*(?:\x1b\\|\x9c)"
+    r"|\x1b[ -/]+[0-~]"
+    r"|\x1b[0-Z\\^-~]"
+)
+_NOT_XML_066 = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _view_066(text: str, gap: str = "") -> _View:
+    parts: list[str] = []
+    at: list[int] = []
+    last = 0
+    for m in _ANSI_066.finditer(text):
+        parts.append(text[last : m.start()])
+        at.append(last)
+        if gap:  # in place of the escape
+            parts.append(gap)
+            at.append(m.start())
+        last = m.end()
+    parts.append(text[last:])
+    at.append(last)
+    view = _View(parts, at)
+    view.text = _NOT_XML_066.sub("\ufffd", view.text)  # character for character
+    return view
 
 
 def printable(text: str) -> str:
@@ -492,18 +587,31 @@ def _b_spans(view: _View, secrets: tuple[str, ...]) -> list[tuple[int, int]]:
 
 def _masked(text: str, secrets: tuple[str, ...] | None = None) -> str:
     """The text as `printable` makes it, with what `redact` finds in it, or in the text
-    read the other way, replaced by ***."""
+    read another way, replaced by ***."""
     return _masked_at(text, 0, secrets)[0]
 
 
 def _masked_at(text: str, cut: int, secrets: tuple[str, ...] | None = None) -> tuple[str, int]:
     """`_masked(text)`, and how much of it comes from the text before position `cut`."""
     secrets = env_secrets() if secrets is None else secrets
-    shown, read = _views(_NOT_XML.sub("\ufffd", text))
+    shown, reads = _views(_NOT_XML.sub("\ufffd", text))
     spans = secret_spans(shown.text, secrets)
     raw = [shown.raw_span(*span) for span in spans]
-    if read.text != shown.text:
-        raw += [read.raw_span(*span) for span in _b_spans(read, secrets)]
+    scanned = {shown.text}
+    for read in reads:
+        if read.text not in scanned:  # a text without escapes is looked through once
+            scanned.add(read.text)
+            raw += [read.raw_span(*span) for span in _b_spans(read, secrets)]
+    # As 0.6.6 read it; and with a gap where each escape was, as one can be all that
+    # parts a key from the word before it ("err", a colour, "sk-...").
+    for gap in ("", "\ufffd"):
+        old = _view_066(text, gap)
+        if old.text not in scanned:
+            scanned.add(old.text)
+            raw += [old.raw_span(*span) for span in secret_spans(old.text, secrets)]
+    # An environment value can hold what the cleaning changes (a CR, a zero-width
+    # character), so it is also looked for in the text as it came.
+    raw += secret_spans(text, secrets, patterns=False)
     raw.sort()
     merged: list[list[int]] = []
     for start, end in raw:
@@ -554,8 +662,13 @@ EDGE = 4096
 # The partial word at the edge goes too, up to this long.
 _WORD = 16384
 _KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
-# The lines of a private key's body, if the key's BEGIN line was cut off.
-_KEY_BODY = re.compile(r"(?:[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*(?:\n|\Z))+")
+# The lines of a private key's body, if the key's BEGIN line was cut off. A full line has
+# upper and lower case and digits, unlike a separator, a hex digest or a word. The line
+# after the full ones can be the start of one more, which need not have all three.
+_KEY_BODY = re.compile(
+    r"(?:[ \t]*(?=[^\n]*[A-Z])(?=[^\n]*[a-z])(?=[^\n]*\d)[A-Za-z0-9+/=]{16,}[ \t]*(?:\n|\Z))+"
+    r"(?:[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*(?:\n|\Z))?"
+)
 
 
 def _after_edge(clean: str, zone: int) -> str:
@@ -2279,7 +2392,7 @@ def _identity(run: RunReport) -> str:
 
 def format_text(run: RunReport) -> str:
     with _showing(_indented):
-        return _format_text(_presented(run))
+        return _OLD_COMMAND.sub("## [", _format_text(_presented(run)))
 
 
 def _format_text(run: RunReport) -> str:
