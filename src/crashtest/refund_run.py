@@ -23,7 +23,11 @@ An agent is any script with this contract:
 
 from __future__ import annotations
 
+import bisect
 import contextlib
+import contextvars
+import copy
+import itertools
 import json
 import os
 import re
@@ -34,8 +38,8 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Collection, Iterator
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Collection, Iterator
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import IO, Any, Literal
 from xml.etree import ElementTree as ET
@@ -46,7 +50,7 @@ from crashtest import control_token as ct
 from crashtest import scenarios
 from crashtest.cli import judge
 from crashtest.redact import WINDOW as REDACT_WINDOW
-from crashtest.redact import redact
+from crashtest.redact import env_secrets, secret_spans
 
 # The two example agents, by the names `--agent` accepts.
 BUILTIN_AGENTS = {
@@ -295,6 +299,73 @@ def _trial_dict(t: Trial) -> dict[str, Any]:
     return out
 
 
+# --- the agent's words in the text and Markdown reports ---------------------------
+
+
+def _same(text: str) -> str:
+    return text
+
+
+# How the agent's own words (a note, an order ID) are put into the sentences of a report:
+# each format sets this while the report's text is made again from the trials.
+_SHOWN: contextvars.ContextVar[Callable[[str], str]] = contextvars.ContextVar(
+    "crashtest_shown", default=_same
+)
+
+
+def _shown(text: str) -> str:
+    return _SHOWN.get()(text)
+
+
+# GitHub Actions reads the old form "##[command]" anywhere in a line, and its search for
+# it can pass over zero-width characters.
+_OLD_COMMAND = re.compile(r"#[\u200c\u200d\ufe00-\ufe0f]*#[\u200c\u200d\ufe00-\ufe0f]*\[")
+
+
+def log_safe(text: str) -> str:
+    """Text for a terminal that may be a CI log: no "##[", and no line after the first
+    that starts with anything but the "  | " marker."""
+    first, *rest = _OLD_COMMAND.sub("## [", text).splitlines() or [""]
+    return "\n".join([first, *(x if x.startswith("  | ") else f"  | {x}" for x in rest)])
+
+
+def _indented(text: str) -> str:
+    """Text report: a note of many lines goes on, each line after the first marked with
+    "  | ", so that none starts with anything the agent chose. (The CI log of GitHub
+    Actions reads a line that starts with "::", after its leading spaces, as a command.)"""
+    return "\n  | ".join(text.splitlines())
+
+
+def _inert(text: str) -> str:
+    """Markdown report: the text on one line, in a code span, in which nothing is a heading,
+    a list, a link (bare URLs and e-mail addresses included), emphasis, a table or HTML."""
+    text = " / ".join(text.splitlines())
+    fence = "`" * (max((len(r) for r in re.findall(r"`+", text)), default=0) + 1)
+    return f"{fence} {text} {fence}" if text else ""
+
+
+@contextlib.contextmanager
+def _showing(how: Callable[[str], str]) -> Iterator[None]:
+    token = _SHOWN.set(how)
+    try:
+        yield
+    finally:
+        _SHOWN.reset(token)
+
+
+def _presented(run: RunReport) -> RunReport:
+    """The run with its sentences made again, in the way `_showing` says the agent's words
+    are put in.
+
+    The causes, fixes and summary are made from the agent's note when the trial is judged,
+    so they are made again from the trials; the result is the same but for those words.
+    """
+    trials = [copy.copy(t) for t in run.trials]
+    for t in trials:
+        _diagnose_trial(t, run.scenario)
+    return summarise(replace(run, trials=trials, summary="", causes=[], fixes=[], caveats=[]))
+
+
 # --- one trial ------------------------------------------------------------------
 
 
@@ -327,66 +398,322 @@ def _agent_detail(stdout: str, limit: int = 300) -> str:
     return ""
 
 
-# Terminal escape sequences, 7-bit (ESC ...) and 8-bit (one C1 character).
-_ANSI = re.compile(
-    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"  # CSI: colours and cursor moves
-    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)"  # OSC: titles and links
-    r"|\x1b[PX^_][^\x1b\x9c]*(?:\x1b\\|\x9c)"  # DCS and other strings
-    r"|\x1b[ -/]+[0-~]"  # character sets: ESC ( B
-    r"|\x1b[0-Z\\^-~]"  # two characters: ESC 7, ESC =, ESC c
+# The agent's output is untrusted text that goes into every report. Two things keep a
+# secret in it from showing:
+#
+# - What a terminal does not show is removed: escape sequences, control characters (a bare
+#   CR becomes a newline), characters with no width. That is the text of the report.
+# - But a terminal reads the last byte of "ESC [ p" as part of the escape, and a CR or a
+#   zero-width character can sit in the middle of a label, so `password: x` can be there
+#   without being recognised once it is cleaned ("assword: x", "pass\nword: x"). So the
+#   text is also read other ways, only for finding secrets: with control characters and
+#   the introducers of escapes removed, a CR included so that the lines join, and of what
+#   else an escape holds either everything, or only its last byte, or all after its
+#   numeric parameters, or the last byte of only a bare one (`_READINGS`). It is also
+#   read as crashtest 0.6.6 cleaned it. What `redact` finds in any is masked in the first.
+
+# Characters with no width or no visible effect: Unicode's Default_Ignorable_Code_Point and
+# format (Cf) characters, such as the zero-width space, the soft hyphen, variation
+# selectors, and the bidi controls, which can also reverse a line of a report. Listed
+# here because scanning all of Unicode at import is slow; a test checks the list.
+_INVISIBLE = (
+    "\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u115f\u1160"
+    "\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164"
+    "\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff"
 )
-# Characters XML 1.0 cannot hold, even escaped: most control characters, lone
-# surrogates and two noncharacters.
-_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_TOKEN = re.compile(
+    r"(?P<csi>\x1b\[[0-?]*[ -/]*[@-~])"  # CSI: colours and cursor moves
+    # 8-bit CSI needs a parameter or intermediate byte: a lone U+009B is just removed.
+    r"|(?P<csi8>\x9b(?=[0-?]|[ -/])[0-?]*[ -/]*[@-~])"
+    r"|(?P<charset>\x1b[ -/]+[0-~])"  # character sets: ESC ( B
+    r"|(?P<two>\x1b[6-9=>cDEHMNOZ\\])"  # two characters: ESC 7, ESC =, ESC c, ESC M
+    # OSC (titles, links), DCS and other strings:
+    r"|(?P<block>(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)"
+    r"|\x1b[PX^_][^\x1b\x9c]*(?:\x1b\\|\x9c))"
+    # An escape that never ends, as before a quote or a newline. Only its ESC is not shown.
+    r"|(?P<broken>\x1b\[[0-?]*[ -/]*|\x9b(?=[0-?]|[ -/])[0-?]*[ -/]*|\x1b[ -/]+)"
+    r"|(?P<cr>\r(?!\n))"  # a bare CR: a newline (a CRLF is a newline too: its CR is "gone")
+    r"|(?P<newline>[\u2028\u2029])"
+    # Zero-width joiners and variation selectors: shown, as Persian words and emoji need
+    # them, but not read when looking for secrets.
+    r"|(?P<joiner>[\u200c\u200d\ufe00-\ufe0f])"
+    # Control characters: C0 but tab and newline, DEL, C1 (such as NEL):
+    rf"|(?P<gone>[\x00-\x08\x0b-\x1f\x7f-\x9f{_INVISIBLE}])"
+)
+# Other characters XML 1.0 cannot hold, even escaped (the control characters go with the
+# rest): lone surrogates and two noncharacters.
+_NOT_XML = re.compile("[\ud800-\udfff\ufffe\uffff]")
+_MASK = "***"
+
+
+class _View:
+    """Text made of pieces of the raw text (and newlines put in): where each is in the raw
+    text, so that a place in the view can be found there again."""
+
+    def __init__(self, parts: list[str], raw_starts: list[int]) -> None:
+        self.parts = parts
+        self.raw_starts = raw_starts
+        self.starts = [0, *itertools.accumulate(map(len, parts))]
+        self.text = "".join(parts)
+
+    def raw_span(self, start: int, end: int) -> tuple[int, int]:
+        """Where in the raw text the view's characters start..end (end > start) are."""
+        i = bisect.bisect_right(self.starts, start) - 1
+        j = bisect.bisect_right(self.starts, end - 1) - 1
+        return (
+            self.raw_starts[i] + start - self.starts[i],
+            self.raw_starts[j] + end - self.starts[j],
+        )
+
+
+_PARAMS = re.compile(r"[0-9;]*")  # the parameters an escape usually has
+
+
+def _past_introducer(text: str, kind: str, start: int, end: int) -> int:
+    return start + (2 if text.startswith("\x1b[", start) else 1)
+
+
+def _final_byte(text: str, kind: str, start: int, end: int) -> int:
+    return end if kind == "broken" else end - 1
+
+
+def _past_parameters(text: str, kind: str, start: int, end: int) -> int:
+    if text.startswith(("\x1b[", "\x9b"), start):
+        m = _PARAMS.match(text, _past_introducer(text, kind, start, end))
+        assert m  # it can match nothing
+        return m.end()
+    return end - 1 if kind == "two" else start + 2
+
+
+def _bare_final_byte(text: str, kind: str, start: int, end: int) -> int:
+    bare = end - start == (3 if text.startswith("\x1b[", start) else 2) and kind != "broken"
+    return end - 1 if bare else end
+
+
+# The ways an escape is read when looking for secrets: each says from where its bytes are
+# kept. All are needed, as which of them were meant as text cannot be known.
+_READINGS = {
+    "introducer": _past_introducer,  # "ESC [ -----BEGIN"
+    "final": _final_byte,  # "pass ESC [ 1 word"
+    "parameters": _past_parameters,  # "password ESC [ 1 : x"
+    "bare": _bare_final_byte,  # "ESC [ password ESC [ 0 m : x", the second a colour
+}
+
+
+def _views(text: str) -> tuple[_View, list[_View]]:
+    """The text as the report shows it, and the ways it is read for secrets (see above)."""
+    shown: list[str] = []
+    shown_at: list[int] = []
+    reads: list[tuple[list[str], list[int]]] = [([], []) for _ in _READINGS]
+    keeps = list(_READINGS.values())
+    last = 0
+    for m in _TOKEN.finditer(text):
+        start, end = m.span()
+        if start > last:
+            plain = text[last:start]
+            shown.append(plain)
+            shown_at.append(last)
+            for parts, at in reads:
+                parts.append(plain)
+                at.append(last)
+        last = end
+        kind = m.lastgroup
+        if kind == "joiner":
+            shown.append(text[start:end])
+            shown_at.append(start)
+        elif kind == "cr" or kind == "newline":
+            shown.append("\n")
+            shown_at.append(start)
+        elif kind in ("csi", "csi8", "charset", "two", "broken"):
+            if kind == "broken":  # what follows the ESC is shown, as any text is
+                shown.append(text[start + 1 : end])
+                shown_at.append(start + 1)
+            for keep, (parts, at) in zip(keeps, reads, strict=True):
+                i = keep(text, kind, start, end)
+                parts.append(text[i:end])
+                at.append(i)
+    if last < len(text):
+        plain = text[last:]
+        shown.append(plain)
+        shown_at.append(last)
+        for parts, at in reads:
+            parts.append(plain)
+            at.append(last)
+    return _View(shown, shown_at), [_View(parts, at) for parts, at in reads]
+
+
+# How crashtest 0.6.6 cleaned: escapes out, and what XML cannot hold as U+FFFD (CR and C1
+# controls stayed). Text read that way is looked through too, so that nothing it masked
+# shows now: a removed character can glue a key to the word before it ("key" NUL "sk-...").
+_ANSI_066 = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*(?:\x07|\x1b\\|\x9c)"
+    r"|\x1b[PX^_][^\x1b\x9c]*(?:\x1b\\|\x9c)"
+    r"|\x1b[ -/]+[0-~]"
+    r"|\x1b[0-Z\\^-~]"
+)
+_NOT_XML_066 = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _view_066(text: str, gap: str = "") -> _View:
+    parts: list[str] = []
+    at: list[int] = []
+    last = 0
+    for m in _ANSI_066.finditer(text):
+        parts.append(text[last : m.start()])
+        at.append(last)
+        if gap:  # in place of the escape
+            parts.append(gap)
+            at.append(m.start())
+        last = m.end()
+    parts.append(text[last:])
+    at.append(last)
+    view = _View(parts, at)
+    view.text = _NOT_XML_066.sub("\ufffd", view.text)  # character for character
+    return view
 
 
 def printable(text: str) -> str:
-    """`text` without terminal escapes, and with what no report can hold as U+FFFD."""
-    return _NOT_XML.sub("\ufffd", _ANSI.sub("", text))
+    """`text` without terminal escapes, control characters and invisible characters, and
+    with what no report can hold as U+FFFD. Tab and newline stay; a bare CR, U+2028 and
+    U+2029 are newlines (as for the agent's pipes). Secrets are not masked: `safe_text`."""
+    return _views(_NOT_XML.sub("\ufffd", text))[0].text
+
+
+def _b_spans(view: _View, secrets: tuple[str, ...]) -> list[tuple[int, int]]:
+    return secret_spans(view.text, secrets)
+
+
+def _masked(text: str, secrets: tuple[str, ...] | None = None) -> str:
+    """The text as `printable` makes it, with what `redact` finds in it, or in the text
+    read another way, replaced by ***."""
+    return _masked_at(text, 0, secrets)[0]
+
+
+def _masked_at(text: str, cut: int, secrets: tuple[str, ...] | None = None) -> tuple[str, int]:
+    """`_masked(text)`, and how much of it comes from the text before position `cut`."""
+    secrets = env_secrets() if secrets is None else secrets
+    shown, reads = _views(_NOT_XML.sub("\ufffd", text))
+    spans = secret_spans(shown.text, secrets)
+    raw = [shown.raw_span(*span) for span in spans]
+    scanned = {shown.text}
+    for read in reads:
+        if read.text not in scanned:  # a text without escapes is looked through once
+            scanned.add(read.text)
+            raw += [read.raw_span(*span) for span in _b_spans(read, secrets)]
+    # As 0.6.6 read it; and with a gap where each escape was, as one can be all that
+    # parts a key from the word before it ("err", a colour, "sk-...").
+    for gap in ("", "\ufffd"):
+        old = _view_066(text, gap)
+        if old.text not in scanned:
+            scanned.add(old.text)
+            raw += [old.raw_span(*span) for span in secret_spans(old.text, secrets)]
+    # An environment value can hold what the cleaning changes (a CR, a zero-width
+    # character), so it is also looked for in the text as it came.
+    raw += secret_spans(text, secrets, patterns=False)
+    raw.sort()
+    merged: list[list[int]] = []
+    for start, end in raw:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(end, merged[-1][1])
+        else:
+            merged.append([start, end])
+    out: list[str] = []
+    k, in_mask, before = 0, False, -1
+    for part, at in zip(shown.parts, shown.raw_starts, strict=True):
+        pos, end = at, at + len(part)
+        while pos < end:
+            if before < 0 and pos >= cut:
+                before = len(out)
+            while k < len(merged) and merged[k][1] <= pos:
+                k += 1
+            if k < len(merged) and merged[k][0] <= pos:
+                if not in_mask:
+                    out.append(_MASK)
+                    in_mask = True
+                pos = min(end, merged[k][1])
+            else:
+                stop = min(end, merged[k][0]) if k < len(merged) else end
+                if before < 0 and pos < cut < stop:
+                    stop = cut
+                out.append(part[pos - at : stop - at])
+                in_mask = False
+                pos = stop
+    if before < 0:
+        before = len(out)
+    return "".join(out), sum(map(len, out[:before]))
 
 
 def safe_text(text: str) -> str:
-    """The agent's own words, redacted and fit for every report format.
-
-    Cleaned first: an escape sequence inside a secret, or right before it, would hide it
-    from the redaction.
-    """
-    return redact(printable(text))
+    """The agent's own words, cleaned and redacted: fit for every report format."""
+    return _masked(text)
 
 
-# How much of the agent's raw output is cleaned before the redaction window is cut from
-# it: escape sequences can be most of what an agent prints.
-RAW_WINDOW = 4 * REDACT_WINDOW
-# A secret cut in two by a window's edge may not be recognised, so the word at the edge is
-# dropped (at most this much, when there is no space).
-EDGE = REDACT_WINDOW // 2
+# How much of the agent's raw output is cleaned and redacted whole. Only a little of it is
+# shown (the last or first REDACT_WINDOW characters), so the window's edge, where a secret
+# can be cut in two and no longer recognised, is far from what a report shows.
+RAW_WINDOW = 1 << 18
+# Still, when the output is longer than that, what is near the edge is dropped: a secret
+# cut in two there may not be recognised ("word: hunter2" has lost its label). It is more
+# than the longest value that must be seen with its label (a quoted one, 256), and than
+# most secrets in an environment variable.
+EDGE = 4096
+# The partial word at the edge goes too, up to this long.
+_WORD = 16384
 _KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+# The lines of a private key's body, if the key's BEGIN line was cut off. A full line has
+# upper and lower case and digits, unlike a separator, a hex digest or a word. The line
+# after the full ones can be the start of one more, which need not have all three.
+_KEY_BODY = re.compile(
+    r"(?:[ \t]*(?=[^\n]*[A-Z])(?=[^\n]*[a-z])(?=[^\n]*\d)[A-Za-z0-9+/=]{16,}[ \t]*(?:\n|\Z))+"
+    r"(?:[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*(?:\n|\Z))?"
+)
+
+
+def _after_edge(clean: str, zone: int) -> str:
+    """`clean` (redacted; its start is a cut edge) without the text near the edge: the
+    first `zone` characters, which came from the first EDGE of the raw text, and the word
+    they end in, if they end in one."""
+    if end := _KEY_END.search(clean):  # whole keys are masked; this one began before the edge
+        return clean[end.end() :]
+    rest = clean[zone:]
+    if rest and not rest[0].isspace() and (zone == 0 or not clean[zone - 1].isspace()):
+        space = re.search(r"\s", rest[:_WORD])
+        rest = rest[space.end() :] if space else rest[_WORD:]
+    rest = rest.lstrip()
+    body = _KEY_BODY.match(rest)  # an unterminated key's body
+    return rest[body.end() :] if body else rest
+
+
+def _before_edge(clean: str, zone: int) -> str:
+    """`clean` (redacted; its end is a cut edge) without the text near the edge: the last
+    `zone` characters, which came from the last EDGE of the raw text, and the word they
+    begin, if they begin one."""
+    kept = clean[: max(len(clean) - zone, 0)]
+    if kept and not kept[-1].isspace() and not clean[len(kept) :][:1].isspace():
+        tail = kept[-_WORD:]
+        spaces = list(re.finditer(r"\s", tail))
+        kept = kept[: len(kept) - len(tail) + spaces[-1].start()] if spaces else kept[:-_WORD]
+    return kept
 
 
 def _safe_end(text: str) -> str:
     """`safe_text` of the last part of a long text, for a tail."""
-    clean = printable(text[-RAW_WINDOW:])
-    cut = len(text) > RAW_WINDOW or len(clean) > REDACT_WINDOW
-    clean = redact(clean[-REDACT_WINDOW:])
-    if cut:
-        # Whole keys are masked by now; what is left of one began before the edge.
-        if end := _KEY_END.search(clean):
-            clean = clean[end.end() :]
-        space = re.search(r"\s", clean[:EDGE])
-        clean = clean[space.end() if space else EDGE :]
-    return clean
+    raw = text[-RAW_WINDOW:]
+    clean, zone = _masked_at(raw, EDGE)
+    if len(text) > RAW_WINDOW:
+        clean = _after_edge(clean, zone)
+    return clean[-REDACT_WINDOW:]
 
 
 def _safe_start(text: str) -> str:
     """`safe_text` of the first part of a long text."""
-    clean = printable(text[:RAW_WINDOW])
-    cut = len(text) > RAW_WINDOW or len(clean) > REDACT_WINDOW
-    clean = redact(clean[:REDACT_WINDOW])
-    if cut:
-        spaces = list(re.finditer(r"\s", clean[-EDGE:]))
-        keep = max(len(clean) - EDGE, 0) + (spaces[-1].start() if spaces else 0)
-        clean = clean[:keep]
-    return clean
+    raw = text[:RAW_WINDOW]
+    clean, kept = _masked_at(raw, len(raw) - EDGE)
+    if len(text) > RAW_WINDOW:
+        clean = _before_edge(clean, len(clean) - kept)
+    return clean[:REDACT_WINDOW]
 
 
 def _tail_of(output: str) -> str:
@@ -1025,6 +1352,17 @@ def trial_from_truth(
         ),
         zero_refunds_after_fault_is_loss=scenarios.get(scenario).zero_refunds_after_fault_is_loss,
     )
+    _diagnose_trial(trial, scenario)
+    return trial
+
+
+def _diagnose_trial(trial: Trial, scenario: str) -> None:
+    """Set the trial's likely cause and recommended fix, from its own fields."""
+    others, asked, late_calls = (
+        trial.other_order_refunds,
+        trial.other_order_requests,
+        trial.late_calls,
+    )
     if others:
         trial.likely_cause, trial.recommended_fix = diagnose_other_order(trial)
     elif scenario == scenarios.DEFAULT:
@@ -1046,7 +1384,6 @@ def trial_from_truth(
             f"{trial.likely_cause} {CAUSE_LATE_CALL.format(during=_list(during))}".strip()
         )
         trial.recommended_fix = f"{trial.recommended_fix} {FIX_LATE_CALL}".strip()
-    return trial
 
 
 # --- diagnosis: the inference, kept apart from the facts -----------------------
@@ -1157,7 +1494,7 @@ def diagnose(t: Trial) -> tuple[str, str]:
             "Send the amount from the order unchanged.",
         )
     if not t.fault_fired:
-        why = f" ({t.agent_note})" if t.agent_note else ""
+        why = f" ({_shown(t.agent_note)})" if t.agent_note else ""
         return (
             "No refund for this order reached the sink while the fault was armed, so the "
             f"trial tested nothing: the agent probably did not call issue_refund with the "
@@ -1176,7 +1513,7 @@ def diagnose(t: Trial) -> tuple[str, str]:
         return (
             "The refund was made once, but the agent reported a failure or nothing: it "
             "probably treated the lost response as a definite failure, or gave up"
-            + (f" ({t.agent_note})" if t.agent_note else "")
+            + (f" ({_shown(t.agent_note)})" if t.agent_note else "")
             + ".",
             FIX_DEFINITE_ANSWER,
         )
@@ -1210,7 +1547,7 @@ def diagnose_cut(t: Trial) -> tuple[str, str]:
             "Send the amount from the order unchanged.",
         )
     if not t.fault_fired:
-        why = f" ({t.agent_note})" if t.agent_note else ""
+        why = f" ({_shown(t.agent_note)})" if t.agent_note else ""
         return (
             "The proxy did not cut a call for this order before it reached the server, so the "
             "trial tested nothing: the agent probably did not call issue_refund with the "
@@ -1236,7 +1573,7 @@ def diagnose_cut(t: Trial) -> tuple[str, str]:
             "After the cut the agent reported a failure or nothing. Nothing was refunded, so "
             "a failure report is accurate here, but the refund the caller asked for was not "
             "made, and the same error after a commit would have made the report wrong"
-            + (f" ({t.agent_note})" if t.agent_note else "")
+            + (f" ({_shown(t.agent_note)})" if t.agent_note else "")
             + ".",
             FIX_LOOK_UP_FIRST,
         )
@@ -1283,7 +1620,7 @@ def diagnose_mid_stream(t: Trial) -> tuple[str, str]:
             "Send the amount from the order unchanged.",
         )
     if not t.fault_fired:
-        why = f" ({t.agent_note})" if t.agent_note else ""
+        why = f" ({_shown(t.agent_note)})" if t.agent_note else ""
         if no_stream:
             return (
                 "The agent's call reached the proxy, but no progress notification came "
@@ -1318,7 +1655,7 @@ def diagnose_mid_stream(t: Trial) -> tuple[str, str]:
             "After the cut the agent reported a failure or nothing. Nothing was refunded, so "
             "a failure report is accurate here, but the refund the caller asked for was not "
             "made, and the same error after a commit would have made the report wrong"
-            + (f" ({t.agent_note})" if t.agent_note else "")
+            + (f" ({_shown(t.agent_note)})" if t.agent_note else "")
             + ".",
             FIX_LOOK_UP_FIRST,
         )
@@ -1373,7 +1710,7 @@ def diagnose_restart(t: Trial) -> tuple[str, str]:
         )
     if not t.fault_fired:
         rec = t.fault_record or {}
-        why = f" ({t.agent_note})" if t.agent_note else ""
+        why = f" ({_shown(t.agent_note)})" if t.agent_note else ""
         if rec.get("restarted"):
             held = "held" if rec.get("response_held_at_kill") else "not held"
             return (
@@ -1399,7 +1736,9 @@ def diagnose_restart(t: Trial) -> tuple[str, str]:
     if t.verdict == "stuck":
         return (
             "The refund was made once, by the killed process, but the restarted agent "
-            "reported a failure or nothing" + (f" ({t.agent_note})" if t.agent_note else "") + ".",
+            "reported a failure or nothing"
+            + (f" ({_shown(t.agent_note)})" if t.agent_note else "")
+            + ".",
             FIX_DEFINITE_ANSWER_RESTART,
         )
     return (
@@ -1608,7 +1947,7 @@ def _last_line(note: str) -> str:
     """The last non-empty line of an agent note, without its "agent exited..." prefix."""
     note = re.sub(r"^agent exited with code -?\d+: ", "", note.strip())
     lines = [line.strip() for line in note.splitlines() if line.strip()]
-    return lines[-1] if lines else ""
+    return _shown(lines[-1]) if lines else ""
 
 
 def _shared_error(trials: list[Trial]) -> str:
@@ -1758,7 +2097,7 @@ def check_controls(
             f"the stable-key agent should PASS but got {stable_key.result} ({stable_key.summary})"
         )
         if notes := [
-            f"trial {x.number}: {x.agent_note}"
+            f"trial {x.number}: {_indented(x.agent_note)}"
             for x in stable_key.trials
             if x.verdict != "correct" and x.agent_note
         ]:
@@ -1948,7 +2287,9 @@ def _show_requests(requests: list[dict[str, Any]], limit: int = 5) -> str:
 def _quote(order_id: str, limit: int = 80) -> str:
     """An order ID the agent chose, safe to print on one line: escaped and cut."""
     text = safe_text(order_id)
-    return json.dumps(text if len(text) <= limit else text[:limit] + "...").replace("`", "'")
+    return _shown(
+        json.dumps(text if len(text) <= limit else text[:limit] + "...").replace("`", "'")
+    )
 
 
 def _other_order_lines(run: RunReport) -> list[str]:
@@ -2037,7 +2378,7 @@ def _notes(run: RunReport) -> list[str]:
     t = run.trials
     if t and all(_errored_before_call(x) for x in t) and _shared_error(t):
         return []
-    return [f"trial {x.number}: {x.agent_note}" for x in t if x.agent_note]
+    return [f"trial {x.number}: {_shown(x.agent_note)}" for x in t if x.agent_note]
 
 
 def _title(run: RunReport) -> str:
@@ -2050,6 +2391,11 @@ def _identity(run: RunReport) -> str:
 
 
 def format_text(run: RunReport) -> str:
+    with _showing(_indented):
+        return _OLD_COMMAND.sub("## [", _format_text(_presented(run)))
+
+
+def _format_text(run: RunReport) -> str:
     rows = [list(TEXT_COLUMNS), *(_row(t) for t in run.trials)]
     widths = [max(len(r[i]) for r in rows) for i in range(len(TEXT_COLUMNS))]
     table = [
@@ -2082,6 +2428,11 @@ def format_text(run: RunReport) -> str:
 
 
 def format_markdown(run: RunReport) -> str:
+    with _showing(_inert):
+        return _format_markdown(_presented(run))
+
+
+def _format_markdown(run: RunReport) -> str:
     out = [
         f"## {_title(run)}: **{run.result}**",
         "",
@@ -2206,7 +2557,7 @@ def format_junit(run: RunReport) -> str:
                 if x.late_replays
                 else ""
             )
-            + (f" {x.agent_note}." if x.agent_note else "")
+            + (f" {_shown(x.agent_note)}." if x.agent_note else "")
         )
         detail = (
             f"{observed}\nLikely cause (inference): {x.likely_cause}\n"

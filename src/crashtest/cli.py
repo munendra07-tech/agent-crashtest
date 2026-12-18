@@ -558,11 +558,11 @@ def cmd_selftest(args: argparse.Namespace) -> int:
     if not problems:
         print(rr.selftest_passed(args.scenario))
         for note in rr.selftest_notes(runs["stable_key"]):
-            print(f"  {note}")
+            print(f"  {rr.log_safe(note)}")
         return 0
     print("selftest FAILED: the harness, not your agent, is at fault on this machine.")
     for problem in problems:
-        print(f"  - {problem}")
+        print(f"  - {rr.log_safe(problem)}")
     print("Do not trust a result about your own agent here until this passes; please report it.")
     return 1
 
