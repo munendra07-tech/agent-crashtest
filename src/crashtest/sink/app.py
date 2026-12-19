@@ -68,8 +68,9 @@ async def _ensure_schema(pool: AsyncConnectionPool) -> None:
     except psycopg.errors.LockNotAvailable as exc:
         raise RuntimeError(
             "the sink could not set up its tables: a lock in the database was not free in "
-            "time. Another sink may still be starting on the same database, or its setup "
-            "is stuck; start this one again once that one is up or stopped"
+            "time. Another sink may still be starting on the same database, or an open "
+            "transaction holds the sink's tables (pg_stat_activity shows it); start this one "
+            "again once that has ended"
         ) from exc
 
 

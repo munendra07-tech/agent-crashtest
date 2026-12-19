@@ -9,6 +9,7 @@ the second one is only released once PostgreSQL reports that it waits.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 import uuid
@@ -18,6 +19,7 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 from crashtest.experiment import local_stack as ls
+from crashtest.results import __main__ as results_cli
 from crashtest.results import store
 from crashtest.sink import app as sink_app
 
@@ -68,8 +70,7 @@ def _start_sink() -> None:
 
 
 def _load_results(url: str) -> None:
-    # Autocommit, as `python -m crashtest.results load` connects.
-    with psycopg.connect(url, autocommit=True) as conn:
+    with results_cli._connect(url) as conn:
         store.ensure_schema(conn)
 
 
@@ -163,3 +164,55 @@ def test_a_second_results_loader_waits_for_the_first(empty_db, isolation):
         first.commit()
         second.result()
     assert _tables(empty_db) == {"runs", "trials"}
+
+
+def _results_file(folder, verdict: str):
+    path = folder / "run.json"
+    trial = {"order_id": "o", "effects_committed": 1, "verdict": verdict}
+    started = "2026-12-19T00:00:00+00:00"
+    path.write_text(
+        json.dumps({"experiment": "dbos_crash", "started_at": started, "trials": [trial]})
+    )
+    return path
+
+
+@ISOLATION
+@pytest.mark.parametrize("same_contents", [True, False])
+def test_two_loads_of_one_file_store_it_once(empty_db, tmp_path, isolation, same_contents):
+    """The second load finds the file not loaded, then meets the first one's row."""
+    _default_isolation(empty_db, isolation)
+    _load_results(empty_db)  # the tables exist, so only the files can collide
+    path = _results_file(tmp_path, "correct")
+    statuses = []
+
+    def load_again() -> None:
+        with results_cli._connect(empty_db) as conn:
+            statuses.append(store.load_file(conn, path, tmp_path))
+
+    with psycopg.connect(empty_db) as first:
+        assert store.load_file(first, path, tmp_path) == ("loaded", 1)
+        if not same_contents:
+            _results_file(tmp_path, "duplicate")
+        second = _Start(load_again)
+        _wait_until_blocked_by(empty_db, first.info.backend_pid, second)
+        first.commit()
+        if same_contents:
+            second.result()
+            assert statuses == [("already loaded", 1)]
+        else:
+            with pytest.raises(store.ChangedResultsFile):
+                second.result()
+    with psycopg.connect(empty_db) as conn:
+        assert conn.execute("SELECT verdict FROM results.trials").fetchall() == [("correct",)]
+
+
+def test_a_results_loader_stops_waiting_and_says_why(empty_db, tmp_path, monkeypatch):
+    schema = store.SCHEMA.read_text(encoding="utf-8")
+    short = tmp_path / "schema.sql"
+    short.write_text(schema.replace("lock_timeout = '20s'", "lock_timeout = '200ms'"))
+    assert short.read_text() != schema
+    with psycopg.connect(empty_db) as first:
+        first.execute(schema)
+        monkeypatch.setattr(store, "SCHEMA", short)
+        with pytest.raises(RuntimeError, match="Another load may still be"):
+            _load_results(empty_db)
