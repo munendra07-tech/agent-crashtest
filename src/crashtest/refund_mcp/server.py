@@ -99,7 +99,10 @@ async def issue_refund(
         await ctx.report_progress(0, 1, "refund started")
         await asyncio.sleep(PROGRESS_DELAY_S)
     headers = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    # trust_env=False: the sink is crashtest's own, never behind a proxy. With proxy
+    # variables set, httpx builds an SSL context for each proxy, on every call, even for
+    # hosts in NO_PROXY, and on a busy machine that outlasts the agent's timeout.
+    async with httpx.AsyncClient(timeout=60.0, trust_env=False) as client:
         response = await client.post(
             f"{SINK_URL}/refunds",
             json={"order_id": order_id, "amount_cents": amount_cents},
@@ -116,7 +119,7 @@ async def check_refund_status(order_id: str) -> RefundStatus:
     @param order_id: The order whose refund status should be checked.
     @returns: Whether the sink has recorded a refund for the order.
     """
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:  # as above
         response = await client.get(f"{SINK_URL}/refunds", params={"order_id": order_id})
     response.raise_for_status()
     return RefundStatus(exists=bool(response.json()["refunds"]))

@@ -5,6 +5,7 @@ Each test runs one real trial and asserts on what the sink recorded.
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from mcp import Client
 
@@ -145,3 +146,28 @@ def test_an_expected_disconnect_is_logged_as_one_line_without_a_traceback():
     loud = record(ValueError("a real error"))
     assert f.filter(loud)
     assert loud.exc_info is not None and loud.levelname == "ERROR"
+
+
+@pytest.mark.parametrize("tool", ["issue_refund", "check_refund_status"])
+async def test_the_servers_call_to_the_sink_sets_up_no_proxy(tool, monkeypatch):
+    """Setting up a proxy costs an SSL context per call, inside the agent's timeout."""
+    from crashtest.refund_mcp import server
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    made = []
+
+    class Recorded(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            made.append(self)
+
+        async def send(self, request, **kwargs):
+            body = {"refund_id": 1, "order_id": "o", "amount_cents": 5, "replayed": False}
+            return httpx.Response(200, json={**body, "refunds": []}, request=request)
+
+    monkeypatch.setattr(server.httpx, "AsyncClient", Recorded)
+    args = ("o", 5) if tool == "issue_refund" else ("o",)
+    await getattr(server, tool)(*args)
+    [client] = made
+    assert client._mounts == {}  # httpx mounts one transport per proxy setting
