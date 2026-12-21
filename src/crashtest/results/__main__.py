@@ -38,6 +38,14 @@ def _database(args: argparse.Namespace):
         yield args.database_url
 
 
+def _connect(url: str) -> psycopg.Connection:
+    conn = psycopg.connect(url, autocommit=True)
+    # Whatever the database's default: at a stricter level, a file that another load has
+    # just committed would be an error here, not "already loaded".
+    conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+    return conn
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -52,7 +60,7 @@ def main() -> int:
     cells.add_argument("experiment", choices=sorted(FACTORS))
     args = parser.parse_args()
 
-    with _database(args) as url, psycopg.connect(url, autocommit=True) as conn:
+    with _database(args) as url, _connect(url) as conn:
         if args.command == "load":
             files = args.files or sorted(REPO.glob("results/*/*.json"))
             for path, status, n in load_files(conn, files, REPO):

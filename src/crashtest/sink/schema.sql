@@ -1,6 +1,22 @@
 -- The sink is the "outside world": every row in refunds is a side effect that
 -- really happened. The checker counts these rows; nothing else is trusted.
 
+-- One sink at a time runs this file. CREATE ... IF NOT EXISTS is not safe against another
+-- session creating the same thing: two sinks starting on one empty database made one of
+-- them fail with a unique violation in pg_class. The lock belongs to the transaction, so
+-- PostgreSQL releases it at the commit, or when the connection of a sink that died ends.
+-- The number only has to be the same in every sink (it is "ctsink" in ASCII). The wait is
+-- limited to less than the local stack waits for a sink (30 s); the statements below keep
+-- the server's own lock_timeout.
+--
+-- READ COMMITTED first, whatever the database's default is: at a stricter level the lock's
+-- own SELECT fixes what this transaction sees, so after the wait the INSERT into sink_meta
+-- below failed on the other sink's row, which it could not see.
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '20s';
+SELECT pg_advisory_xact_lock(109351803645547);
+SET LOCAL lock_timeout TO DEFAULT;
+
 CREATE TABLE IF NOT EXISTS refunds (
     id              BIGSERIAL PRIMARY KEY,
     order_id        TEXT        NOT NULL,

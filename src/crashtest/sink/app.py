@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from importlib import resources
 from typing import Annotated, Literal
 
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -55,6 +56,24 @@ def _request_hash(body: RefundRequest) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _schema_sql() -> str:
+    return resources.files("crashtest.sink").joinpath("schema.sql").read_text()
+
+
+async def _ensure_schema(pool: AsyncConnectionPool) -> None:
+    """Create or upgrade the sink's tables, in one transaction and one sink at a time."""
+    try:
+        async with pool.connection() as conn:
+            await conn.execute(_schema_sql())
+    except psycopg.errors.LockNotAvailable as exc:
+        raise RuntimeError(
+            "the sink could not set up its tables: a lock in the database was not free in "
+            "time. Another sink may still be starting on the same database, or an open "
+            "transaction holds the sink's tables (pg_stat_activity shows it); start this one "
+            "again once that has ended"
+        ) from exc
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     pool = AsyncConnectionPool(
@@ -65,9 +84,7 @@ async def lifespan(app: FastAPI):
         kwargs={"row_factory": dict_row},
     )
     await pool.open(wait=True)
-    schema = resources.files("crashtest.sink").joinpath("schema.sql").read_text()
-    async with pool.connection() as conn:
-        await conn.execute(schema)
+    await _ensure_schema(pool)
     app.state.pool = pool
     # Marks the refunds this process commits (see sink/schema.sql, sink_instance).
     app.state.instance = uuid.uuid4().hex
