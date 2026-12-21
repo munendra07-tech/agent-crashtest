@@ -64,7 +64,14 @@ class ChangedResultsFile(Exception):
 
 
 def ensure_schema(conn: psycopg.Connection) -> None:
-    conn.execute(SCHEMA.read_text(encoding="utf-8"))
+    try:
+        conn.execute(SCHEMA.read_text(encoding="utf-8"))
+    except psycopg.errors.LockNotAvailable as exc:
+        raise RuntimeError(
+            "could not set up the result store's tables: a lock in the database was not free "
+            "in time. Another load may still be setting them up, or an open transaction holds "
+            "them (pg_stat_activity shows it); load again once that has ended"
+        ) from exc
 
 
 def cell_of(experiment: str, trial: dict) -> dict:
@@ -93,6 +100,14 @@ def is_run_file(doc: object) -> bool:
     return isinstance(doc, dict) and all(k in doc for k in ("experiment", "started_at", "trials"))
 
 
+def _loaded_before(conn: psycopg.Connection, rel: str, digest: str) -> bool:
+    """Whether the store holds this file; ChangedResultsFile if with other contents."""
+    row = conn.execute("SELECT sha256 FROM results.runs WHERE file = %s", (rel,)).fetchone()
+    if row and row[0] != digest:
+        raise ChangedResultsFile(f"{rel} differs from the copy loaded before")
+    return row is not None
+
+
 def load_file(conn: psycopg.Connection, path: Path, repo: Path) -> tuple[str, int]:
     """Load one results file.
 
@@ -107,10 +122,7 @@ def load_file(conn: psycopg.Connection, path: Path, repo: Path) -> tuple[str, in
     if not is_run_file(doc):
         return "not a run file", 0
 
-    existing = conn.execute("SELECT sha256 FROM results.runs WHERE file = %s", (rel,)).fetchone()
-    if existing:
-        if existing[0] != digest:
-            raise ChangedResultsFile(f"{rel} differs from the copy loaded before")
+    if _loaded_before(conn, rel, digest):
         return "already loaded", len(doc["trials"])
 
     experiment = doc["experiment"]
@@ -118,7 +130,8 @@ def load_file(conn: psycopg.Connection, path: Path, repo: Path) -> tuple[str, in
         inserted = conn.execute(
             "INSERT INTO results.runs "
             "(file, sha256, experiment, started_at, parameters, environment, provenance, summary) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (file) DO NOTHING RETURNING id",
             (
                 rel,
                 digest,
@@ -130,7 +143,10 @@ def load_file(conn: psycopg.Connection, path: Path, repo: Path) -> tuple[str, in
                 Jsonb(doc.get("summary", [])),
             ),
         ).fetchone()
-        assert inserted is not None  # RETURNING always yields the new row
+        if inserted is None:
+            # Another load committed this file since the check above (the insert waited for it).
+            _loaded_before(conn, rel, digest)
+            return "already loaded", len(doc["trials"])
         run_id = inserted[0]
         with conn.cursor() as cur:
             cur.executemany(
