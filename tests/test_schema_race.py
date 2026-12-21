@@ -214,5 +214,6 @@ def test_a_results_loader_stops_waiting_and_says_why(empty_db, tmp_path, monkeyp
     with psycopg.connect(empty_db) as first:
         first.execute(schema)
         monkeypatch.setattr(store, "SCHEMA", short)
+        # In a thread with a time limit: without the lock, this would wait for `first`.
         with pytest.raises(RuntimeError, match="Another load may still be"):
-            _load_results(empty_db)
+            _Start(lambda: _load_results(empty_db)).result()
