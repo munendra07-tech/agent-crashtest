@@ -324,17 +324,44 @@ def test_a_run_works_with_a_proxy_that_points_nowhere(stack, tmp_path):
     with psycopg.connect(stack.database_url, autocommit=True) as admin:
         admin.execute(f'CREATE DATABASE "{name}"')
     try:
+        started = time.monotonic()
         done = subprocess.run(
             [*CLI, "run", "refunds", "--agent", "stable_key", "--trials", "1",
              "--database-url", make_conninfo(stack.database_url, dbname=name)],
             cwd=tmp_path, env=_proxied_env(), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=300,
         )  # fmt: skip
+        wall_s = time.monotonic() - started
+        passed = done.returncode == 0 and "PASS" in done.stdout
+        # Read before the database is dropped; only a failure needs it.
+        why = "" if passed else _why_it_failed(done, wall_s, stack.database_url, name)
     finally:
         with psycopg.connect(stack.database_url, autocommit=True) as admin:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-    assert done.returncode == 0, done.stderr[-2000:]
-    assert "PASS" in done.stdout
+    assert done.returncode == 0, why
+    assert "PASS" in done.stdout, why
+
+
+def _why_it_failed(done, wall_s: float, database_url: str, name: str) -> str:
+    """The report (it holds the agent's detail), stderr and when each request arrived."""
+    try:
+        with psycopg.connect(make_conninfo(database_url, dbname=name)) as db:
+            rows = db.execute(
+                "SELECT received_at, outcome, fault_applied FROM request_log ORDER BY id"
+            ).fetchall()
+        arrived = "\n".join(
+            f"+{(at - rows[0][0]).total_seconds():.3f} s {outcome}"
+            + (" (response held)" if held else "")
+            for at, outcome, held in rows
+        )
+    except psycopg.Error as exc:  # the run may have failed before the sink made its tables
+        arrived = f"could not read them: {exc}"
+    return (
+        f"exit code {done.returncode} after {wall_s:.1f} s\n"
+        f"--- requests the sink received, from the first ---\n{arrived or 'none'}\n"
+        f"--- report ---\n{done.stdout[-6000:]}\n"
+        f"--- stderr ---\n{done.stderr[-4000:]}"
+    )
 
 
 def test_verdict_works_with_a_proxy_that_points_nowhere(stack):
