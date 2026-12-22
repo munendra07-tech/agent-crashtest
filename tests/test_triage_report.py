@@ -72,6 +72,13 @@ def test_every_field_the_script_reads_is_in_the_issue_form():
         assert option in form
 
 
+@pytest.mark.parametrize("scenario", ["refunds-cut-mid-stream", "refunds-agent-restart"])
+def test_the_form_and_the_script_name_the_same_field_for_each_new_scenario(scenario):
+    form = (ROOT / ".github" / "ISSUE_TEMPLATE" / "tester_report.yml").read_text(encoding="utf-8")
+    assert f'label: "{tr.SCENARIO_FIELDS[scenario]}"' in form
+    assert f"label: {tr.SELFTEST_FIELDS[scenario]}\n" in form
+
+
 # --- one report -------------------------------------------------------------------------
 
 
@@ -92,8 +99,9 @@ def test_a_maintainers_run_does_not_count():
     assert r.verdict == "does_not_count" and "independent" in r.reasons[0]
 
 
-def test_both_scenarios_not_run_does_not_count():
-    assert one(**{tr.F_REFUNDS: "Not run"}).verdict == "does_not_count"
+def test_every_scenario_not_run_does_not_count():
+    r = one(**{tr.F_REFUNDS: "Not run"})
+    assert (r.verdict, r.reasons) == ("does_not_count", ['every scenario result is "Not run"'])
 
 
 def test_the_same_tester_counts_once():
@@ -224,3 +232,52 @@ def test_the_command_json_output(tmp_path, capsys):
 def test_unreadable_issues_exit_2(tmp_path, capsys):
     assert tr.main(["--file", str(tmp_path / "missing.json")]) == 2
     assert "cannot read the issues" in capsys.readouterr().err
+
+
+# --- the two scenarios added to the form later ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "scenario, label",
+    [("refunds-cut-mid-stream", tr.F_MID_STREAM), ("refunds-agent-restart", tr.F_RESTART)],
+)
+def test_a_new_scenario_alone_counts_and_is_shown_in_the_table(scenario, label):
+    out = f"crashtest run {scenario}: PASS - 3 of 3 trials refunded exactly once"
+    t = tr.triage([issue(1, **{tr.F_REFUNDS: "Not run", label: "PASS", tr.F_OUTPUT: out})])
+    r = t["reports"][0]
+    assert (r.verdict, r.reasons, r.results[scenario]) == ("counts", [], "PASS")
+    header, _, row = tr.format_markdown(t).splitlines()[2:5]
+    cells = dict(zip(header.split("|"), row.split("|"), strict=True))
+    assert cells[f" {scenario.removeprefix('refunds-')} "] == " PASS "
+
+
+@pytest.mark.parametrize(
+    "scenario, label",
+    [("refunds-cut-mid-stream", tr.F_MID_STREAM), ("refunds-agent-restart", tr.F_RESTART)],
+)
+def test_a_wrong_result_for_a_new_scenario_needs_a_human(scenario, label):
+    out = PASS_OUTPUT + f"crashtest run {scenario}: FAIL - 3 of 3 trials refunded twice"
+    r = one(**{label: "PASS", tr.F_OUTPUT: out})
+    assert r.verdict == "needs_human_check"
+    assert r.reasons == [f"{scenario}: the form says PASS, but the output shows FAIL"]
+
+
+def test_a_report_from_the_older_form_is_read_as_before():
+    r = one()  # body() has only the fields the form had before
+    assert (r.verdict, r.reasons) == ("counts", [])
+    assert r.results == {
+        "refunds": "PASS",
+        "refunds-cut-before-request": "Not run",
+        "refunds-cut-mid-stream": "",
+        "refunds-agent-restart": "",
+    }
+
+
+@pytest.mark.parametrize("untouched", ["None", "_No response_"])
+def test_new_fields_left_alone_do_not_stop_a_report_from_counting(untouched):
+    """GitHub writes "None" for an optional dropdown nobody touched, or "_No response_"."""
+    new = ("refunds-cut-mid-stream", "refunds-agent-restart")
+    fields = [m[s] for m in (tr.SCENARIO_FIELDS, tr.SELFTEST_FIELDS) for s in new]
+    r = one(**dict.fromkeys(fields, untouched))
+    assert (r.verdict, r.reasons) == ("counts", [])
+    assert [(r.results[s], r.selftests[s]) for s in new] == [("", ""), ("", "")]

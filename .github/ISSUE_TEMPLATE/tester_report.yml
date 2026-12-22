@@ -68,6 +68,30 @@ body:
       required: true
 
   - type: dropdown
+    id: selftest_cut_mid_stream
+    attributes:
+      label: crashtest selftest --scenario refunds-cut-mid-stream
+      options:
+        - Not run
+        - Passed
+        - Failed
+      default: 0
+    validations:
+      required: false
+
+  - type: dropdown
+    id: selftest_agent_restart
+    attributes:
+      label: crashtest selftest --scenario refunds-agent-restart
+      options:
+        - Not run
+        - Passed
+        - Failed
+      default: 0
+    validations:
+      required: false
+
+  - type: dropdown
     id: result_refunds
     attributes:
       label: "Your agent or client: refunds (lost response after the commit)"
@@ -96,6 +120,38 @@ body:
         - Environment error (exit code 2)
     validations:
       required: true
+
+  - type: dropdown
+    id: result_refunds_cut_mid_stream
+    attributes:
+      label: "Your agent or client: refunds-cut-mid-stream (connection cut mid-stream, before the commit)"
+      description: The overall result of `crashtest run refunds-cut-mid-stream --agent ...`.
+      options:
+        - Not run
+        - PASS
+        - WARN
+        - FAIL
+        - INCONCLUSIVE
+        - Environment error (exit code 2)
+      default: 0
+    validations:
+      required: false
+
+  - type: dropdown
+    id: result_refunds_agent_restart
+    attributes:
+      label: "Your agent or client: refunds-agent-restart (agent killed after the commit, then restarted)"
+      description: The overall result of `crashtest run refunds-agent-restart --agent ...`.
+      options:
+        - Not run
+        - PASS
+        - WARN
+        - FAIL
+        - INCONCLUSIVE
+        - Environment error (exit code 2)
+      default: 0
+    validations:
+      required: false
 
   - type: textarea
     id: logs
@@ -142,6 +198,7 @@ body:
     attributes:
       label: How you installed or ran it
       options:
+        - pip install agent-crashtest (from PyPI)
         - pip install from a release tag
         - From a clone (pip install -e)
         - Docker Compose

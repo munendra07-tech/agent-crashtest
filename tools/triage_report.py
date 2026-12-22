@@ -46,8 +46,16 @@ F_SUBMISSION = "What did you run?"
 F_RELATION = "Your relation to the project"
 F_SELFTEST = "crashtest selftest"
 F_SELFTEST_CUT = "crashtest selftest --scenario refunds-cut-before-request"
+F_SELFTEST_MID_STREAM = "crashtest selftest --scenario refunds-cut-mid-stream"
+F_SELFTEST_RESTART = "crashtest selftest --scenario refunds-agent-restart"
 F_REFUNDS = "Your agent or client: refunds (lost response after the commit)"
 F_CUT = "Your agent or client: refunds-cut-before-request (connection cut before the request)"
+F_MID_STREAM = (
+    "Your agent or client: refunds-cut-mid-stream (connection cut mid-stream, before the commit)"
+)
+F_RESTART = (
+    "Your agent or client: refunds-agent-restart (agent killed after the commit, then restarted)"
+)
 F_OUTPUT = "Full output"
 F_OS = "Operating system"
 F_PYTHON = "Python version"
@@ -65,7 +73,18 @@ ENV_ERROR = "Environment error (exit code 2)"
 RESULTS = ("PASS", "WARN", "FAIL", "INCONCLUSIVE")
 
 # The scenario each result field belongs to, as `crashtest run <scenario>` names it.
-SCENARIO_FIELDS = {"refunds": F_REFUNDS, "refunds-cut-before-request": F_CUT}
+SCENARIO_FIELDS = {
+    "refunds": F_REFUNDS,
+    "refunds-cut-before-request": F_CUT,
+    "refunds-cut-mid-stream": F_MID_STREAM,
+    "refunds-agent-restart": F_RESTART,
+}
+SELFTEST_FIELDS = {
+    "refunds": F_SELFTEST,
+    "refunds-cut-before-request": F_SELFTEST_CUT,
+    "refunds-cut-mid-stream": F_SELFTEST_MID_STREAM,
+    "refunds-agent-restart": F_SELFTEST_RESTART,
+}
 
 # Things that look like credentials. A match never counts a report automatically:
 # the maintainer checks it, and asks the tester to edit the issue if it is real.
@@ -187,6 +206,12 @@ def _choice(value: str, options: tuple[str, ...]) -> str:
     return value
 
 
+def _optional_choice(value: str) -> str:
+    """An optional dropdown the tester left alone reads as empty: GitHub writes "None"."""
+    value = value.strip()
+    return "" if value == "None" else value
+
+
 def parse_report(issue: dict[str, Any]) -> Report:
     f = parse_fields(issue.get("body") or "")
     output = f.get(F_OUTPUT, "")
@@ -197,11 +222,8 @@ def parse_report(issue: dict[str, Any]) -> Report:
         author=(author.get("login") if isinstance(author, dict) else str(author)) or "",
         submission=_choice(f.get(F_SUBMISSION, ""), (COMPLETED_RUN, SELFTEST_ONLY)),
         relation=_choice(f.get(F_RELATION, ""), (INDEPENDENT, "Maintainer or contributor")),
-        results={s: f.get(label, "").strip() for s, label in SCENARIO_FIELDS.items()},
-        selftests={
-            "refunds": f.get(F_SELFTEST, "").strip(),
-            "refunds-cut-before-request": f.get(F_SELFTEST_CUT, "").strip(),
-        },
+        results={s: _optional_choice(f.get(label, "")) for s, label in SCENARIO_FIELDS.items()},
+        selftests={s: _optional_choice(f.get(label, "")) for s, label in SELFTEST_FIELDS.items()},
         os=f.get(F_OS, ""),
         os_family=os_family(f.get(F_OS, "")),
         python=f.get(F_PYTHON, ""),
@@ -232,7 +254,7 @@ def judge(report: Report, body: str, counted_authors: set[str]) -> Report:
         fail.append("not an independent tester (maintainer or contributor)")
     ran = {s: r for s, r in report.results.items() if r and r != NOT_RUN}
     if not ran:
-        fail.append('both scenario results are "Not run"')
+        fail.append('every scenario result is "Not run"')
     if report.author and report.author in counted_authors:
         fail.append(f"{report.author} already has a counted report")
 
@@ -312,8 +334,9 @@ def format_markdown(t: dict[str, Any]) -> str:
         + (" (reached)" if t["milestone_reached"] else ""),
         "",
         "| # | Issue | Tester | Completed run? | Independent? | OS | Client or framework "
-        "| refunds | cut-before-request | Counts? |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| refunds | cut-before-request "
+        "| cut-mid-stream | agent-restart | Counts? |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for i, r in enumerate(t["reports"], 1):
         counts = {"counts": "yes", "does_not_count": "no", "needs_human_check": "check"}[r.verdict]
@@ -331,8 +354,7 @@ def format_markdown(t: dict[str, Any]) -> str:
                     "yes" if r.relation == INDEPENDENT else "no",
                     r.os,
                     r.client,
-                    r.results["refunds"],
-                    r.results["refunds-cut-before-request"],
+                    *(r.results[s] for s in SCENARIO_FIELDS),
                     counts,
                 )
             )
