@@ -99,8 +99,9 @@ def test_a_maintainers_run_does_not_count():
     assert r.verdict == "does_not_count" and "independent" in r.reasons[0]
 
 
-def test_both_scenarios_not_run_does_not_count():
-    assert one(**{tr.F_REFUNDS: "Not run"}).verdict == "does_not_count"
+def test_every_scenario_not_run_does_not_count():
+    r = one(**{tr.F_REFUNDS: "Not run"})
+    assert (r.verdict, r.reasons) == ("does_not_count", ['every scenario result is "Not run"'])
 
 
 def test_the_same_tester_counts_once():
@@ -270,3 +271,13 @@ def test_a_report_from_the_older_form_is_read_as_before():
         "refunds-cut-mid-stream": "",
         "refunds-agent-restart": "",
     }
+
+
+@pytest.mark.parametrize("untouched", ["None", "_No response_"])
+def test_new_fields_left_alone_do_not_stop_a_report_from_counting(untouched):
+    """GitHub writes "None" for an optional dropdown nobody touched, or "_No response_"."""
+    new = ("refunds-cut-mid-stream", "refunds-agent-restart")
+    fields = [m[s] for m in (tr.SCENARIO_FIELDS, tr.SELFTEST_FIELDS) for s in new]
+    r = one(**dict.fromkeys(fields, untouched))
+    assert (r.verdict, r.reasons) == ("counts", [])
+    assert [(r.results[s], r.selftests[s]) for s in new] == [("", ""), ("", "")]

@@ -206,6 +206,12 @@ def _choice(value: str, options: tuple[str, ...]) -> str:
     return value
 
 
+def _optional_choice(value: str) -> str:
+    """An optional dropdown the tester left alone reads as empty: GitHub writes "None"."""
+    value = value.strip()
+    return "" if value == "None" else value
+
+
 def parse_report(issue: dict[str, Any]) -> Report:
     f = parse_fields(issue.get("body") or "")
     output = f.get(F_OUTPUT, "")
@@ -216,8 +222,8 @@ def parse_report(issue: dict[str, Any]) -> Report:
         author=(author.get("login") if isinstance(author, dict) else str(author)) or "",
         submission=_choice(f.get(F_SUBMISSION, ""), (COMPLETED_RUN, SELFTEST_ONLY)),
         relation=_choice(f.get(F_RELATION, ""), (INDEPENDENT, "Maintainer or contributor")),
-        results={s: f.get(label, "").strip() for s, label in SCENARIO_FIELDS.items()},
-        selftests={s: f.get(label, "").strip() for s, label in SELFTEST_FIELDS.items()},
+        results={s: _optional_choice(f.get(label, "")) for s, label in SCENARIO_FIELDS.items()},
+        selftests={s: _optional_choice(f.get(label, "")) for s, label in SELFTEST_FIELDS.items()},
         os=f.get(F_OS, ""),
         os_family=os_family(f.get(F_OS, "")),
         python=f.get(F_PYTHON, ""),
