@@ -75,6 +75,7 @@ body:
         - Not run
         - Passed
         - Failed
+      default: 0
     validations:
       required: false
 
@@ -86,6 +87,7 @@ body:
         - Not run
         - Passed
         - Failed
+      default: 0
     validations:
       required: false
 
@@ -131,6 +133,7 @@ body:
         - FAIL
         - INCONCLUSIVE
         - Environment error (exit code 2)
+      default: 0
     validations:
       required: false
 
@@ -146,6 +149,7 @@ body:
         - FAIL
         - INCONCLUSIVE
         - Environment error (exit code 2)
+      default: 0
     validations:
       required: false
 
