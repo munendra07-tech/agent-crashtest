@@ -363,6 +363,37 @@ def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
     return f"{where}: {what}. " + "; ".join(hints) + "."
 
 
+def forget_dead_handles(pgdata_path: Path) -> list[int]:
+    """Drop from pgserver's list of users of this data directory those that no longer run.
+
+    pgserver stops the server only when the process that exits is the last one on the
+    list (`.handle_pids.json` in the data directory). A process that was killed, or whose
+    terminal was closed, never removes itself, so every later run saw "someone else is
+    still using it" and left PostgreSQL running when it ended. Returns the pids dropped.
+    A live process stays on the list: its server is not stopped under it.
+    """
+    import psutil
+    from pgserver.postgres_server import PostgresServer
+    from pgserver.utils import DiskList
+
+    def running(pid: int) -> bool:
+        try:
+            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        except psutil.Error:
+            return False
+
+    pids = DiskList(pgdata_path / ".handle_pids.json")
+    with PostgresServer._lock:  # pgserver's own lock: nobody adds or removes meanwhile
+        try:
+            before = pids.get()
+        except ValueError:  # a half-written file: pgserver cannot read it either
+            return []
+        alive = [p for p in before if running(p)]
+        if alive != before:
+            pids.put(alive)
+    return [p for p in before if p not in alive]
+
+
 def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None = None):
     """Start (or reuse) PostgreSQL in `pgdata_path`, surviving a slow crash recovery.
 
@@ -375,6 +406,7 @@ def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None =
     from pgserver.postgres_server import PostgresServer
     from pgserver.utils import PostmasterInfo
 
+    forget_dead_handles(pgdata_path)
     try:
         return pgserver.get_server(str(pgdata_path), cleanup_mode="stop")
     except subprocess.TimeoutExpired:
