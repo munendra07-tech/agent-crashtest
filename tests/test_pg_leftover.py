@@ -6,6 +6,7 @@ directory's `.handle_pids.json`. A process that was killed never removed itself.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
@@ -23,6 +24,7 @@ from pgserver.postgres_server import pg_ctl  # noqa: E402
 from pgserver.utils import PostmasterInfo  # noqa: E402
 
 from crashtest.experiment import local_stack  # noqa: E402
+from crashtest.results import __main__ as results_main  # noqa: E402
 
 SRC = str(Path(local_stack.__file__).resolve().parents[2])
 # A run that has started the bundled server and then waits, as a long `crashtest run` does.
@@ -104,3 +106,65 @@ def test_only_the_handles_of_processes_that_ended_are_dropped(tmp_path):
 def test_a_data_directory_without_a_handle_list_is_left_alone(tmp_path):
     assert local_stack.forget_dead_handles(tmp_path) == []
     assert not (tmp_path / ".handle_pids.json").exists()
+
+
+def test_the_results_command_stops_a_server_whose_only_user_was_killed(tmp_path, monkeypatch):
+    """`python -m crashtest.results --local` starts the server itself, not through local_stack."""
+    monkeypatch.setattr(results_main, "REPO", tmp_path)
+    pgdata = tmp_path / ".pgdata"
+    proc, pid = _hold(pgdata)
+    try:
+        _kill(proc, pid)
+        assert json.loads((pgdata / ".handle_pids.json").read_text()) == [pid]
+
+        with results_main._database(argparse.Namespace(local=True)):
+            pass
+
+        assert not _running(pgdata)
+        assert pid not in json.loads((pgdata / ".handle_pids.json").read_text())
+    finally:
+        if _running(pgdata):
+            pg_ctl(["-w", "stop", "-m", "fast"], pgdata=pgdata)
+
+
+def test_the_handle_list_is_rewritten_while_pgservers_lock_is_held(tmp_path, monkeypatch):
+    from pgserver.postgres_server import PostgresServer
+    from pgserver.utils import DiskList
+
+    events: list[str] = []
+
+    class Lock:
+        def __enter__(self):
+            events.append("lock")
+
+        def __exit__(self, *exc):
+            events.append("unlock")
+
+    def recording(name):
+        original = getattr(DiskList, name)
+
+        def wrapper(self, *args):
+            events.append(name)
+            return original(self, *args)
+
+        return wrapper
+
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    ended.wait()
+    (tmp_path / ".handle_pids.json").write_text(json.dumps([ended.pid]))
+    monkeypatch.setattr(PostgresServer, "_lock", Lock())
+    for name in ("get", "put"):
+        monkeypatch.setattr(DiskList, name, recording(name))
+
+    local_stack.forget_dead_handles(tmp_path)
+
+    assert events == ["lock", "get", "put", "unlock"]
+
+
+@pytest.mark.parametrize("content", ["", "[12", "not json"])
+def test_a_half_written_handle_list_is_left_for_pgserver_and_does_not_crash(tmp_path, content):
+    handles = tmp_path / ".handle_pids.json"
+    handles.write_text(content)
+
+    assert local_stack.forget_dead_handles(tmp_path) == []
+    assert handles.read_text() == content
