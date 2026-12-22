@@ -24,11 +24,16 @@ REPO = Path(__file__).resolve().parents[3]
 @contextmanager
 def _database(args: argparse.Namespace):
     if args.local:
-        from crashtest.experiment.local_stack import import_pgserver, secure_postgres
+        from crashtest.experiment.local_stack import (
+            forget_dead_handles,
+            import_pgserver,
+            secure_postgres,
+        )
 
         pgserver = import_pgserver()
 
         pgdata = (REPO / ".pgdata").resolve()
+        forget_dead_handles(pgdata)
         pg = pgserver.get_server(str(pgdata), cleanup_mode="stop")
         try:
             yield secure_postgres(pg, pgdata)
