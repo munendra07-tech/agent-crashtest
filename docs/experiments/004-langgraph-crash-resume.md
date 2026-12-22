@@ -161,6 +161,7 @@ That is not a refutation. The kill point is "entering the next model call", not 
 - **Resume:** the harness starts the subject again with the same thread ID. If the thread has a checkpoint, the subject calls `invoke(None, config)`; if it has none, it submits the original request again, as an application would after a restart.
 - **Durability:** passed to `invoke(..., durability=...)`.
 - **Versions:** langgraph 1.2.22, langgraph-checkpoint-postgres 3.2.1, Python 3.12.2, Windows 11. PostgreSQL from `pgserver`.
+- **Lock file changed since (22 December 2026):** `subjects/requirements/langgraph_refund_agent.txt` now pins langgraph-checkpoint-postgres 3.3.0, langgraph-sdk 0.4.16 and langsmith 0.16.11, to drop `orjson` (security advisories). The runs above used the file as of commit `d7273ee`.
 
 ## What it does not show
 
