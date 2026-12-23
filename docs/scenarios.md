@@ -126,7 +126,7 @@ What the agent sees: nothing. Its first process sends `issue_refund`, the refund
 **Limitations:**
 - One kill point: after the commit, while the response is held, before the agent sees it. A kill before the request, or while the agent is handling a response it has received, is not this scenario.
 - One restart, with the same arguments. An agent restored from a checkpoint or a durable workflow, or given different arguments on restart, is not tested; nor is a restart that comes much later.
-- The harness kills the process tree it started. A child that detaches itself (a daemon, a separate service the agent calls) survives, and could make the second refund; its refund still counts.
+- The harness kills the process tree it started. A child that detaches itself (a daemon, a separate service the agent calls) survives, and could make the second refund; its refund counts if it arrives before the sink is last read (during a later trial, or within `--settle` seconds, default 10, after the last one).
 - The kill follows the commit within one polling interval (50 ms), not instantly, and the hold must last until then; the default 5 s hold is far longer.
 - The sink enforces idempotency keys in its database; a real provider may not.
 - Not run by the test controller: there the developer's own client runs the agent, and the harness has no process to kill. Not in the GitHub Action's `scenario: all`; the Action runs it as `scenario: refunds-agent-restart`.

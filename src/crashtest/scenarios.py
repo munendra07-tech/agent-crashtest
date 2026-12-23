@@ -388,7 +388,11 @@ class Faults:
             ).raise_for_status()
 
     def settle_s(self, settings: dict[str, Any]) -> float:
-        """How long after the agent started nothing can still be in flight."""
+        """How long after the agent started the sink is read for the trial's verdict.
+
+        A held response has been released by then. A process the agent left running can
+        still call later: see the read after the last trial (`refund_run.run_refunds`).
+        """
         return max(settings.get("fault_delay_s", 0.0) + 0.5, self.scenario.min_settle_s)
 
     def record(self, order_id: str, truth: dict) -> tuple[bool, dict | None]:

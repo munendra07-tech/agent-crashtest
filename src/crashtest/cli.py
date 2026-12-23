@@ -604,9 +604,12 @@ def cmd_run(args: argparse.Namespace) -> int:
             ("--agent-timeout", args.agent_timeout),
             ("--client-timeout", client_timeout),
             ("--fault-delay", args.fault_delay),
+            ("--settle", args.settle),
         ):
-            if not math.isfinite(seconds):
+            if seconds is not None and not math.isfinite(seconds):
                 raise rr.SetupError(f"{option} must be a number of seconds, not {seconds}")
+        if args.settle is not None and args.settle < 0:
+            raise rr.SetupError("--settle must be 0 seconds or more")
         for option, name in (
             ("--output", args.output),
             ("--junit-file", args.junit_file),
@@ -635,6 +638,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 fail_on_report_mismatch=args.fail_on_report_mismatch,
                 control_token=stack.control_token,
                 scenario=args.scenario,
+                settle_s=rr.DEFAULT_SETTLE_S if args.settle is None else args.settle,
             )
     except rr.SetupError as exc:
         print(f"crashtest: {exc}", file=sys.stderr)
@@ -879,6 +883,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=5.0,
         help="seconds the first refund's response is held (default 5; refunds and "
         "refunds-agent-restart)",
+    )
+    run.add_argument(
+        "--settle",
+        type=float,
+        help="seconds to keep watching the sink after the last trial, to catch a refund "
+        "that arrives late (default 10; 0 reads it once more and does not wait). A run that "
+        "has already failed does not wait. A refund later than that is not caught",
     )
     run.add_argument("--amount-cents", type=int, default=DEFAULT_AMOUNT_CENTS)
     run.add_argument(
