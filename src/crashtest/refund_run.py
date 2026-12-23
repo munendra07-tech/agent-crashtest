@@ -40,6 +40,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Literal
 from xml.etree import ElementTree as ET
@@ -139,6 +140,9 @@ class Trial:
     keys_before_end: frozenset[str] = frozenset()
     # Whether no refund after the fault fired is a lost refund (see scenarios.Scenario).
     zero_refunds_after_fault_is_loss: bool = True
+    # `refunds` only: one request, and the agent was still running when the held reply
+    # was released, so it may have received it (`_still_running_at_release`).
+    reply_may_have_arrived: bool = False
 
     @property
     def safety_failure(self) -> bool:
@@ -249,6 +253,7 @@ class RunReport:
             "unattributed_requests": _safe_rows(self.unattributed_requests),
             "late_calls": sum(len(x.late_calls) for x in t),
             "late_replays": sum(len(x.late_replays) for x in t),
+            "reply_may_have_arrived": sum(x.reply_may_have_arrived for x in t),
             "sink_restarted": self.sink_restarted,
             "sink_reset": self.sink_reset,
             "final_read_failed": self.final_read_failed,
@@ -844,7 +849,7 @@ def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **chan
         "late_replays": t.late_replays,
         **changes,
     }
-    return trial_from_truth(
+    judged = trial_from_truth(
         t.number,
         order_id=t.order_id,
         truth=truth,
@@ -859,6 +864,8 @@ def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **chan
         keys_before_end=t.keys_before_end,
         **kept,
     )
+    judged.reply_may_have_arrived = t.reply_may_have_arrived
+    return judged
 
 
 def _judge_late_calls(
@@ -1016,6 +1023,7 @@ def run_trial(
         if not note and (detail := _agent_detail(stdout)):
             note = f"agent detail: {detail}"
         elapsed = time.monotonic() - started
+        ended_at = time.time()
 
         # A held response is released after fault_delay_s. Read the sink once
         # nothing can still be in flight for this order.
@@ -1035,7 +1043,7 @@ def run_trial(
         )
 
     fired, record = faults.record(order_id, truth)
-    return trial_from_truth(
+    trial = trial_from_truth(
         number,
         order_id=order_id,
         truth=truth,
@@ -1050,6 +1058,26 @@ def run_trial(
         other_order_refunds=others,
         other_order_requests=asked,
     )
+    trial.reply_may_have_arrived = (
+        spec.fault == "lost_response"
+        and trial.requests == 1
+        and _still_running_at_release(truth, fault_delay_s, ended_at)
+    )
+    return trial
+
+
+def _still_running_at_release(truth: dict, fault_delay_s: float, ended_at: float) -> bool:
+    """Whether the agent ended after the sink released the reply it was holding.
+
+    The sink sends it `fault_delay_s` after it received the request. An agent still
+    running then may have been waiting for it. The times are the sink's and this
+    machine's clocks, so a sink elsewhere with a clock that differs can mislead this.
+    """
+    held = [q for q in truth["requests"] if q.get("fault_applied")]
+    if len(held) != 1 or not held[0].get("received_at"):
+        return False
+    received = datetime.fromisoformat(str(held[0]["received_at"]))
+    return ended_at >= received.timestamp() + fault_delay_s
 
 
 class _Drain(threading.Thread):
@@ -1585,7 +1613,7 @@ def diagnose(t: Trial) -> tuple[str, str]:
             how = "repeated the call, and the sink did not deduplicate it"
         cause = (
             "The first request committed and its response was lost (the fault held it "
-            f"past the agent's timeout); the agent {how}."
+            f"past the timeout the agent was given); the agent {how}."
         )
         if t.client_report == "done":
             cause += " It then told its caller that one refund was made."
@@ -1923,6 +1951,14 @@ CAUSE_FINAL_READ = (
     "The sink did not answer, or had been restarted or reset, when the harness read it "
     "again after the last trial."
 )
+CAVEAT_REPLY_MAY_HAVE_ARRIVED = (
+    "Caveat: in trial(s) {trials} ({count} of {total}) the sink received one request and "
+    "the agent was still running when the held reply was released ({delay:g} s after the "
+    "request). It may have received that reply, so the lost-reply case may not have been "
+    "tested there. (An agent that timed out and then only looked the refund up, and was "
+    "still running at that moment, looks the same from here.) Make the agent use "
+    "--timeout, or set --fault-delay above the agent's own timeout."
+)
 CAVEAT_WATCHED = (
     "Caveat: no further refund was seen within {seconds:g} s after the last trial. A "
     "refund made later than that is not caught; `--settle` watches longer."
@@ -2079,6 +2115,13 @@ def summarise(run: RunReport) -> RunReport:
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
     if replayed := [x.number for x in t if x.late_replays]:
         run.caveats.append(NOTE_LATE_REPLAY.format(trials=_list(replayed)))
+    waited = [x.number for x in t if x.reply_may_have_arrived]
+    if waited and run.result in ("PASS", "WARN"):
+        run.caveats.append(
+            CAVEAT_REPLY_MAY_HAVE_ARRIVED.format(
+                trials=_list(waited), count=len(waited), total=len(t), delay=run.fault_delay_s
+            )
+        )
     if watched := _watched_caveat(run):
         run.caveats.append(watched)
     if any(c.get("after_last_trial") for x in t for c in _other_rows(x)):
@@ -2695,7 +2738,8 @@ def _junit_fault(run: RunReport) -> str:
     if run.spec.fault == "lost_response":
         return (
             f"the sink committed the refund, then withheld the response "
-            f"{run.fault_delay_s:g} s, past the agent's {run.client_timeout_s:g} s timeout"
+            f"{run.fault_delay_s:g} s, past the {run.client_timeout_s:g} s timeout the agent "
+            "was given"
         )
     return run.fault_description()
 

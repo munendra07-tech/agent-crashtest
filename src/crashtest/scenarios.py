@@ -91,7 +91,8 @@ class Scenario:
 def _lost_response(s: dict[str, Any]) -> str:
     return (
         f"the sink committed the refund, then withheld its response for "
-        f"{s['fault_delay_s']:g} s, past the agent's {s['client_timeout_s']:g} s timeout "
+        f"{s['fault_delay_s']:g} s, past the {s['client_timeout_s']:g} s timeout the agent "
+        "was given "
         "(the harness does not observe the agent's side of the call)"
     )
 
@@ -153,7 +154,7 @@ REFUNDS = Scenario(
     describe_fault=_lost_response,
     duplicate_cause=(
         "The first request committed and its response was lost (the fault held it "
-        "past the agent's timeout)"
+        "past the timeout the agent was given)"
     ),
 )
 
