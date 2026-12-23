@@ -1,3 +1,11 @@
+# Environment for reproducing experiment 004 (docs/experiments/004-langgraph-crash-resume.md).
+# It is not part of the agent-crashtest package and is not installed by it.
+# Changed 22 December 2026, after the published runs, to drop orjson (open security
+# advisories, no fixed version): langsmith 0.14.17 -> 0.16.11, langgraph-sdk
+# 0.4.14 -> 0.4.16, langgraph-checkpoint-postgres 3.2.1 -> 3.3.0, and these now use
+# meteorjson, Trail of Bits' temporary fork. meteorjson has open advisories of its
+# own (medium severity, none fixed), so do not give this environment untrusted data.
+# For the exact versions of the published runs, use this file at commit d7273ee.
 annotated-types==0.8.0
 anyio==4.16.0
 certifi==2026.10.23
@@ -15,11 +23,11 @@ langchain-core==1.8.1
 langchain-protocol==0.0.21
 langgraph==1.2.22
 langgraph-checkpoint==4.3.2
-langgraph-checkpoint-postgres==3.2.1
+langgraph-checkpoint-postgres==3.3.0
 langgraph-prebuilt==1.1.2
-langgraph-sdk==0.4.14
-langsmith==0.14.17
-orjson==3.13.0
+langgraph-sdk==0.4.16
+langsmith==0.16.11
+meteorjson==3.13.0
 ormsgpack==1.13.1
 packaging==26.3
 psycopg==3.3.9
