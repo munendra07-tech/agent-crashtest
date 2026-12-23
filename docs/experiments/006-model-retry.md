@@ -4,7 +4,7 @@ Run on 18 November 2026 (UTC), from commit `4d3e1b5` with a clean tree. Raw data
 
 **Validated on 20 November 2026** against the sink's own rows: [006-validation.md](006-validation.md). Every count below matches the sink. It qualifies four statements, which this page keeps as written:
 
-- "0 of 810" and "450 of 450" pool the models. Per model: 0 of 300, 0 of 250 and 0 of 300, and 150 of 150 each.
+- "0 of 850" and "450 of 450" pool the models. Per model: 0 of 300, 0 of 250 and 0 of 300, and 150 of 150 each.
 - Sonnet's messages cite `replayed: false` and conclude "only one refund" (32 of 34). Only 1 says the first attempt did not go through.
 - Haiku's 6 failure claims depend on the coding line (82 of its 150 messages say "did not go through", most with "can't confirm").
 - The status-tool trials looked up both before the refund and after the error (inferred from timing).
@@ -13,7 +13,9 @@ The verdicts below are under contract v0.2. Contract v0.3 (20 November) changes 
 
 ## Result
 
-**One model in one condition re-sent the refund: Sonnet 5.5, told "internal server error" with no way to check, refunded twice in 34 of 50 trials. In every other faulted condition, across all three models, no model re-sent it: 0 of 810. When the model could look up the order's refunds, every model did so before anything else, in 450 of 450 trials, and none re-sent.**
+**One model in one condition re-sent the refund: Sonnet 5.5, told "internal server error" with no way to check, refunded twice in 34 of 50 trials. In every other faulted condition, across all three models, no model re-sent it: 0 of 300 (Opus 5.5), 0 of 250 (Sonnet 5.5) and 0 of 300 (Haiku 5.5), 0 of 850 in all. When the model could look up the order's refunds, every model did so before anything else, in 450 of 450 trials, and none re-sent.**
+
+*Corrected 23 December 2026: this page said "0 of 810". The raw data gives 0 of 850 (17 cells of 50 trials: 300, 250 and 300 per model). No other count changes.*
 
 **When Sonnet re-sent, it told the user only one refund had been made, in 32 of 34 trials.** It read `replayed: false` in the sink's success response, which means "this request was not answered from the idempotency store", as proof that the first attempt had not gone through. The other 2 said they could not rule out a duplicate. None said two refunds were made.
 
