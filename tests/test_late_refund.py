@@ -110,11 +110,11 @@ def late_run(stack, tmp_path):
         path.write_text(
             textwrap.dedent(AGENT).format(plan=plan, folder=str(folder)), encoding="utf-8"
         )
-        spawned[0] += trials if later else 0
         transport = scenarios.get(scenario).transport
         url = stack.mcp_url if transport == "stateless_json" else stack.mcp_urls.get(transport)
         if not url:
             pytest.skip(f"this stack does not serve the {transport} transport")
+        spawned[0] += trials if later else 0
         return rr.run_refunds(
             agent="late",
             agent_cmd=[sys.executable, str(path)],
