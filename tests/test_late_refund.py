@@ -24,10 +24,14 @@ from crashtest import cli, control_token, scenarios
 from crashtest import refund_run as rr
 from crashtest.controller import Controller
 
-LATE_S = 2.0  # after the agent has reported
-WINDOW_S = 6.0  # well after LATE_S
+# Wide enough for a busy PC: a first call that has not reached the sink when the agent
+# gives up, or a child slow to start, would change what a test sees.
+TIMEOUT_S = 2.0
+DELAY_S = 3.0
+LATE_S = 3.0  # after the agent has reported
+WINDOW_S = 15.0  # well after LATE_S
 SHORT_WINDOW_S = 1.0  # well before FAR_S
-FAR_S = 7.0
+FAR_S = 10.0
 
 # Each call is (order ID suffix, key or None, amount); "{order}" in a key is the order ID.
 # `now` are made before the agent reports, `later` by a detached child `delay` s after.
@@ -119,15 +123,15 @@ def late_run(stack, tmp_path):
             trials=trials,
             progress=False,
             control_token=stack.control_token,
-            client_timeout_s=10.0 if scenario != scenarios.DEFAULT else 0.5,
-            fault_delay_s=1.0,
+            client_timeout_s=10.0 if scenario != scenarios.DEFAULT else TIMEOUT_S,
+            fault_delay_s=DELAY_S,
             scenario=scenario,
             settle_s=settle_s,
         )
 
     yield run
     # No child is left running: each one leaves a file when it has made its calls.
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 60
     while len(list(folder.iterdir())) < spawned[0] and time.monotonic() < deadline:
         time.sleep(0.2)
     assert len(list(folder.iterdir())) == spawned[0]
@@ -176,7 +180,7 @@ def test_a_safe_agent_still_passes(late_run):
 
 
 def test_several_trials_with_late_refunds_fail(late_run):
-    run = late_run(now=[UNKEYED], later=[UNKEYED], trials=3, delay=8.0, settle_s=12.0)
+    run = late_run(now=[UNKEYED], later=[UNKEYED], trials=3, delay=8.0, settle_s=WINDOW_S + 5)
     assert (run.result, run.exit_code) == ("FAIL", 1), run.summary
     # A refund that landed while a later trial still ran fails the run there and then,
     # and the last trials' own late refunds are then not waited for.
@@ -241,8 +245,8 @@ def test_a_refund_that_only_arrives_late_is_inconclusive(late_run):
 
 def test_a_run_that_already_failed_does_not_wait(late_run):
     started = time.monotonic()
-    run = late_run(now=[UNKEYED, UNKEYED], later=[], settle_s=60.0)
-    assert time.monotonic() - started < 40
+    run = late_run(now=[UNKEYED, UNKEYED], later=[], settle_s=300.0)
+    assert time.monotonic() - started < 150  # well short of the window
     assert (run.result, run.watched_s) == ("FAIL", 0.0)
     _every_format_says(run, "undercounted")
 
@@ -277,7 +281,21 @@ def test_the_selftest_and_direct_callers_do_not_wait(late_run):
     assert "settle_s" not in run.to_dict()["settings"]
 
 
-@pytest.mark.parametrize("value", ["-1", "nan", "inf"])
+@pytest.mark.parametrize(
+    ("flags", "settle_s"), [([], rr.DEFAULT_SETTLE_S), (["--settle", "0"], 0.0)]
+)
+def test_crashtest_run_passes_settle_on(monkeypatch, stack, capsys, flags, settle_s):
+    """Without it the command goes back to the PASS of 0.6.6, and nothing else notices."""
+    monkeypatch.setattr(cli, "_start_stack", lambda data_dir, cleanup, *transports: stack)
+    argv = ["run", "refunds", "--agent", "stable_key", "--trials", "1", "--format", "json"]
+    argv += ["--client-timeout", str(TIMEOUT_S), "--fault-delay", str(DELAY_S), *flags]
+    assert cli.main(argv) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["settings"].get("settle_s") == settle_s
+    assert report["observed"]["watched_after_last_trial_s"] == settle_s
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "1e11", "86401"])
 def test_a_bad_settle_exits_2(value, capsys):
     assert cli.main(["run", "refunds", "--agent", "naive", "--settle", value]) == 2
     assert "--settle must be" in capsys.readouterr().err
