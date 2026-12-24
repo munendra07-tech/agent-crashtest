@@ -94,7 +94,7 @@ crashtest selftest
 ```
 
 ```text
-selftest passed: on this machine the harness detects a duplicate refund and passes a safe agent, a PASS of your own agent covers only this scenario and the refunds made while the sink was watched, not your agent's safety in general
+selftest passed: on this machine the harness detects a duplicate refund and passes a safe agent; a PASS of your own agent covers only this scenario and the refunds made while the sink was watched, not your agent's safety in general
 ```
 
 If a control misbehaves, it says which one, that the harness (not your agent) is at fault, and exits 1; an environment error exits 2.
@@ -150,7 +150,7 @@ crashtest run refunds: PASS - 5 of 5 trials: one refund committed per order (sin
 ...
 ```
 
-Each run takes about 30 seconds on a laptop, including starting the stack. The trials are deterministic, so the report gives "N of N trials": repeatability under the stated configuration (fault delay, agent timeout), not a rate.
+Each run takes about 40 seconds to a minute on a laptop, including starting the stack; a run that has not failed also waits 10 seconds for late refunds. The trials are deterministic, so the report gives "N of N trials": repeatability under the stated configuration (fault delay, agent timeout), not a rate.
 
 ### Test your own agent
 

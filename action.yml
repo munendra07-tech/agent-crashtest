@@ -148,7 +148,7 @@ runs:
             echo "::warning title=agent-crashtest::duplicate or lost refund (fail-on-duplicate-effect is off)"
             ;;
           3)
-            echo "::error title=agent-crashtest::the fault was not confirmed; the run tested nothing"
+            echo "::error title=agent-crashtest::INCONCLUSIVE: no result, for example because the fault was not confirmed or the sink could not be read after the last trial (see the report above)"
             exit 3
             ;;
           *)

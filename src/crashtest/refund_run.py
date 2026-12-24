@@ -73,6 +73,8 @@ EXIT_FAULT_NOT_CONFIRMED = 3  # the fault never fired, so the trial tested nothi
 # from under 1 s (the cut before the request) to about 6 s (a response held 5 s), and a
 # call left running by an earlier trial is already seen while the later ones run.
 DEFAULT_SETTLE_S = 10.0
+# A day. Far longer waits overflow the system's sleep.
+MAX_SETTLE_S = 86400
 
 
 class SetupError(Exception):
@@ -1982,7 +1984,8 @@ CAVEAT_CONTROLLER_READ = (
 )
 NOTE_OTHER_AFTER_LAST = (
     "Note: calls for another order ID reached the sink after the last trial had ended; "
-    "they are counted with trial {trial}."
+    "they are counted with trial {trial}, though an earlier trial's agent, or a process "
+    "it started, may have sent them."
 )
 
 

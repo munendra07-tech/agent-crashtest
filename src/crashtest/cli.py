@@ -608,8 +608,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         ):
             if seconds is not None and not math.isfinite(seconds):
                 raise rr.SetupError(f"{option} must be a number of seconds, not {seconds}")
-        if args.settle is not None and args.settle < 0:
-            raise rr.SetupError("--settle must be 0 seconds or more")
+        if args.settle is not None and not 0 <= args.settle <= rr.MAX_SETTLE_S:
+            raise rr.SetupError(f"--settle must be from 0 to {rr.MAX_SETTLE_S} seconds")
         for option, name in (
             ("--output", args.output),
             ("--junit-file", args.junit_file),
