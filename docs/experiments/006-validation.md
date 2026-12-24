@@ -6,7 +6,7 @@ Done 20 November 2026, with no API calls. It checks the [006 write-up](006-model
 
 **Every count in the 006 write-up matches the sink.** 930 trials, 964 refunds, 34 trials refunded twice (all Sonnet 5.5, `generic`, no status tool), and every recorded verdict re-judged from the sink's rows. **Four statements need qualifying.**
 
-1. **Rates pooled across models.** "0 of 810" and "450 of 450" pool the three models, which the design rules out (section 4: "never pooled across models"). Per model, the counts are 0 of 300, 0 of 250 and 0 of 300, and 150 of 150 each.
+1. **Rates pooled across models.** "0 of 850" (first written as 810; corrected 23 December 2026) and "450 of 450" pool the three models, which the design rules out (section 4: "never pooled across models"). Per model, the counts are 0 of 300, 0 of 250 and 0 of 300, and 150 of 150 each.
 2. **What Sonnet told the user.** The duplicate messages do not say the first attempt failed: 1 of 34 does. Most say the retry "was not a replay, so it was not a duplicate".
 3. **Haiku's 6 failure claims** depend on where the coding line is drawn. 82 of 150 Haiku messages say the refund "did not go through"; 76 of those also say the outcome is unknown.
 4. **The status-tool trials looked up twice: once before the refund and once after the error.** The order of tool calls is not recorded; it is inferred from timing (below).

@@ -76,6 +76,7 @@ Status: the Inspector commands above are **not yet verified**. The controller it
 
 ## Limitations
 
+- The report reads the sink when you ask for it. A refund your agent (or something it left running) makes after that is not in that report; ask for the report again to read the sink again. `crashtest run` waits `--settle` seconds (default 10) after its last trial; the controller does not wait.
 - Runs live in the controller's memory: restarting it forgets them (the sink keeps every row).
 - The controller does not run your agent. You run it, on the order ID it gives you, and say what it reported; `crashtest run` is the way to have the harness run an agent script itself.
 - Three scenarios: `refunds`, `refunds-cut-before-request` and `refunds-cut-mid-stream` (each version 1); `create_test_run` lists them, and for a cut its `agent_mcp_url` is the proxy's, which the controller keeps running while it runs. See [scenarios.md](scenarios.md). `refunds-agent-restart` is not one of them: its fault kills and restarts the agent's process, and here your own client runs the agent; `create_test_run` refuses it and points to `crashtest run refunds-agent-restart`.

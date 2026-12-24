@@ -380,6 +380,23 @@ class Controller:
                     )
                 )
             rows = await self._own_rows(sink)
+            # A refund for an earlier trial's order can land while later ones are read.
+            for i, t in enumerate(trials):
+                held = sum(r["order_id"] == t.order_id for r in rows["refunds"])
+                if held > t.refunds:
+                    trials[i] = rr.trial_from_truth(
+                        t.number,
+                        order_id=t.order_id,
+                        truth=await self._truth(sink, t.order_id),
+                        report=t.client_report,
+                        amount_cents=run.settings["amount_cents"],
+                        agent_exit_code=None,
+                        agent_note="",
+                        elapsed_s=0.0,
+                        fault_fired=t.fault_fired,
+                        fault_record=t.fault_record,
+                        scenario=run.scenario.name,
+                    )
         refunds, requests = self._unattributed(rows, run)
         run.reported = rr.seen_rows(rows)
         result = rr.summarise(

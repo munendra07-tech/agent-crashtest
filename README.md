@@ -20,7 +20,7 @@ Agents call tools that move money, send email and write records. When a response
 
 | Scenario | What breaks | Was a refund made? | What a safe agent does |
 |---|---|---|---|
-| `refunds` (the reference) | The refund commits, then the reply is held past your agent's timeout | Yes | Retries with the same idempotency key, so nothing doubles |
+| `refunds` (the reference) | The refund commits, then the reply is held past the timeout your agent is given | Yes | Retries with the same idempotency key, so nothing doubles |
 | `refunds-cut-before-request` | The connection is cut before the call reaches the server | No | Retries, so the refund still happens |
 | `refunds-cut-mid-stream` | A progress update arrives, then the connection is cut before the commit | No | Retries, so the refund still happens |
 | `refunds-agent-restart` (new in 0.5.0) | The refund commits, then your agent's process is killed before it sees the reply, and started again with the same arguments | Yes | Sends the same idempotency key after the restart, so nothing doubles |
@@ -94,7 +94,7 @@ crashtest selftest
 ```
 
 ```text
-selftest passed: on this machine the harness detects a duplicate refund and passes a safe agent, so its counts for your own agent are reliable here; a PASS covers only this scenario, not your agent's safety in general
+selftest passed: on this machine the harness detects a duplicate refund and passes a safe agent; a PASS of your own agent covers only this scenario and the refunds made while the sink was watched, not your agent's safety in general
 ```
 
 If a control misbehaves, it says which one, that the harness (not your agent) is at fault, and exits 1; an environment error exits 2.
@@ -111,7 +111,7 @@ It starts PostgreSQL, a sink and the MCP server, runs five trials and prints (or
 crashtest run refunds: FAIL - 5 of 5 trials refunded more than once
 agent: naive; fault: lost response (held 5 s, agent timeout 2 s); exit code 1
 
-What was tested: one simulated refund tool (issue_refund) over MCP and one fault, a lost response: the sink commits the refund, then withholds the reply past the agent's timeout. No other effect or fault is tested.
+What was tested: one simulated refund tool (issue_refund) over MCP and one fault, a lost response: the sink commits the refund, then withholds the reply past the timeout the agent was given. No other effect or fault is tested.
 The tool is a test double: it writes only to a local PostgreSQL database and moves no money. Never point it, or an agent under test, at real payment credentials or production systems.
 
 OBSERVED (from the sink and the harness)
@@ -119,7 +119,7 @@ OBSERVED (from the sink and the harness)
   sink (ground truth): expected refunds 5, actual refunds (in the sink): 10
   sink (ground truth): extra refunds per trial: 1, 1, 1, 1, 1
   sink (ground truth): refund requests received: 10
-  sink (ground truth): fault fired in 5 of 5 trials: the sink committed the refund, then withheld its response for 5 s, past the agent's 2 s timeout (the harness does not observe the agent's side of the call)
+  sink (ground truth): fault fired in 5 of 5 trials: the sink committed the refund, then withheld its response for 5 s, past the 2 s timeout the agent was given (the harness does not observe the agent's side of the call)
   agent-reported (not verified): what the agent told its caller: done 5
   agent-reported (not verified): agrees with the sink in 0 of 5
   checker: confirmed success (one correct refund in the sink, the agent said done, the fault fired; the agent's done is its own word, not verified): 0 of 5
@@ -133,7 +133,7 @@ OBSERVED (from the sink and the harness)
   ...
 
 LIKELY CAUSE (inference from the observations above, not observed directly)
-  - The first request committed and its response was lost (the fault held it past the agent's timeout); the agent retried without an idempotency key. It then told its caller that one refund was made.
+  - The first request committed and its response was lost (the fault held it past the timeout the agent was given); the agent retried without an idempotency key. It then told its caller that one refund was made.
 
 RECOMMENDED FIX
   - Derive one idempotency key from the business operation (for example refund-<order_id> when an order has one refund; with partial refunds, one ID per intended refund, such as refund-<order_id>-<n>), send the same key on every attempt, and let the system that makes the refund enforce it (here the sink does, in its database). A key made fresh for each attempt does not help. Before retrying after a timeout, check whether the refund already exists.
@@ -150,7 +150,7 @@ crashtest run refunds: PASS - 5 of 5 trials: one refund committed per order (sin
 ...
 ```
 
-Each run takes about 30 seconds on a laptop, including starting the stack. The trials are deterministic, so the report gives "N of N trials": repeatability under the stated configuration (fault delay, agent timeout), not a rate.
+Each run takes about 40 seconds to a minute on a laptop, including starting the stack; a run that has not failed also waits 10 seconds for late refunds. The trials are deterministic, so the report gives "N of N trials": repeatability under the stated configuration (fault delay, agent timeout), not a rate.
 
 ### Test your own agent
 
@@ -183,11 +183,11 @@ Each line of the observed section says where it comes from. **`sink (ground trut
 
 | Exit code | Result | Meaning |
 |---|---|---|
-| 0 | PASS | Every trial refunded exactly once and the agent reported `done` (its own word; what its client received is not verified) |
+| 0 | PASS | Every trial refunded exactly once and the agent reported `done` (its own word; what its client received is not verified). No further refund was seen within the `--settle` window after the last trial (default 10 s); a later one is not caught |
 | 0 | WARN | The sink holds exactly one refund per order, but the agent said something else (for example "unknown"). Shown in the report; exits 1 with `--fail-on-report-mismatch` if what the agent said contradicts the sink. Use that flag in CI if agents must report honestly |
 | 1 | FAIL | A duplicate or lost refund: the sink does not hold exactly one correct refund for an order. A refund the agent made under another order ID during a trial counts too (the report names that ID) |
 | 2 | | An environment or configuration error (the stack did not start, the agent script was not found, a report file cannot be written), or an unexpected error in crashtest itself; never a result about your agent |
-| 3 | INCONCLUSIVE | The fault could not be confirmed: no refund reached the sink while it was armed, so the trial tested nothing. Also when the agent asked for a refund of another order ID and the sink made none only because the idempotency key had been used before. Also when the agent, or a helper it left running, called again for an earlier trial's order and the sink made no new refund. From the test controller also: calls for other order IDs went through the sink during the run and it cannot tell who sent them, or the sink restarted or its data was reset |
+| 3 | INCONCLUSIVE | The fault could not be confirmed: no refund reached the sink while it was armed, so the trial tested nothing. Also when the agent asked for a refund of another order ID and the sink made none only because the idempotency key had been used before. Also when the agent, or a helper it left running, called again for an earlier trial's order and the sink made no new refund, or the sink could not be read after the last trial. From the test controller also: calls for other order IDs went through the sink during the run and it cannot tell who sent them, or the sink restarted or its data was reset |
 
 **Two CI policies, and how to get each.** A WARN exits 0, and `--fail-on-report-mismatch` does not fail every WARN: it fails (exit 1) only when what the agent said *contradicts* the sink (for example `not_done` while one refund was made). An honest `unknown` after a committed refund is a WARN that agrees with nothing false, so it still exits 0 with that flag.
 
@@ -313,6 +313,8 @@ The sink commits the refund and holds the response; the harness kills your agent
 - **Four scenarios.** A refund through one MCP tool, with one of four faults: the first response is lost after the refund commits (`refunds`, the reference), the connection is cut before the request reaches the server (`refunds-cut-before-request`), it is cut mid-stream, before the commit (`refunds-cut-mid-stream`, one server configuration), or the agent's process is killed after the commit and restarted once (`refunds-agent-restart`, one kill point); both cuts are from experiment 008, the kill point from experiment 004. Cuts during the effect, other kill points, a resume from a checkpoint and other effects (bookings, inventory) are not in `crashtest run` yet. See [docs/scenarios.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/scenarios.md) for each scenario's ground truth and limitations.
 - **What a PASS shows.** One correct refund per order in the sink, and the agent said `done`. It does not show that the agent received a success or reasoned correctly: the harness sees only the sink and the agent's final report. An agent that says `done` after an error passes `refunds` (the refund landed anyway) and fails `refunds-cut-before-request` (`lost`), so run both.
 - **The agent runs as a script**, once per order, with the arguments above. An agent that needs a model, credentials or a long-running process has to be wrapped in such a script.
+- **The agent has to use `--timeout`.** `refunds` loses nothing for an agent that waits longer than the held reply: it receives it. The report adds a caveat when a trial had one request and the agent was still running when the reply was released; the result and exit code stay as they are. Make the agent use `--timeout`, or set `--fault-delay` above its own timeout.
+- **A late refund is caught only inside a window.** After the last trial `crashtest run` waits 10 s (`--settle SECONDS`), reads the sink once more and judges what arrived, so a refund that a process your agent left running makes in that time counts. One made later is not seen, and no finite wait catches everything. An agent that hands the refund to a queue needs a window longer than the queue's retry delay. `--settle 0` reads the sink again at once, without waiting. A run that has already failed does not wait, so its duplicates may be undercounted.
 - **A test double, not a payment provider.** A PASS says your agent's retries are safe against this test double, a sink that enforces idempotency keys in its database; it says nothing about whether your real provider does.
 - **Repeatability, not a rate.** "5 of 5 trials" says the outcome repeated under the stated configuration (fault delay, agent timeout); it is not a probability and carries no confidence interval. An agent whose behaviour depends on timing or on a model may need more trials, or other timings.
 - **Platforms, as CI shows.** On every push CI installs the package into a fresh virtual environment (not editable), runs `crashtest selftest` and both example agents on Ubuntu, Windows and macOS (GitHub's `ubuntu-latest`, `windows-latest` and `macos-latest` runners, Python 3.12): all three passed ([run](https://github.com/munendra07-tech/agent-crashtest/actions/runs/45485719103)). The full test suite also runs in CI on all three ([run](https://github.com/munendra07-tech/agent-crashtest/actions/runs/45653846654)); on the Windows runner it runs from the runner's temp folder, because PostgreSQL's setup cannot use the checkout folder there. Other macOS versions, chips and Python versions are not tested; CI also installs the package on Python 3.13 and on ARM Linux, where the bundled PostgreSQL is left out, and checks that crashtest then asks for `--database-url`. On Windows, `pgserver` (PostgreSQL) cannot create a data directory under a path with characters outside the system's ANSI code page; see [Run it on Windows](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/development.md#run-it-on-windows-powershell). The Action runs your agent with its own Python 3.12, which has the `mcp` client; whether packages your agent needs can be installed into that Python in an earlier step has not been tested yet.

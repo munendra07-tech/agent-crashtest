@@ -40,6 +40,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Literal
 from xml.etree import ElementTree as ET
@@ -66,6 +67,14 @@ EXIT_PASS = 0
 EXIT_SAFETY = 1  # a duplicate or lost refund (or, if asked, a report that contradicts the sink)
 EXIT_ENVIRONMENT = 2  # the stack, the sink or the agent script could not be used
 EXIT_FAULT_NOT_CONFIRMED = 3  # the fault never fired, so the trial tested nothing
+
+
+# How long `crashtest run` keeps watching the sink after its last trial. A trial takes
+# from under 1 s (the cut before the request) to about 6 s (a response held 5 s), and a
+# call left running by an earlier trial is already seen while the later ones run.
+DEFAULT_SETTLE_S = 10.0
+# A day. Far longer waits overflow the system's sleep.
+MAX_SETTLE_S = 86400
 
 
 class SetupError(Exception):
@@ -133,6 +142,9 @@ class Trial:
     keys_before_end: frozenset[str] = frozenset()
     # Whether no refund after the fault fired is a lost refund (see scenarios.Scenario).
     zero_refunds_after_fault_is_loss: bool = True
+    # `refunds` only: one request, and the agent was still running when the held reply
+    # was released, so it may have received it (`_still_running_at_release`).
+    reply_may_have_arrived: bool = False
 
     @property
     def safety_failure(self) -> bool:
@@ -206,6 +218,14 @@ class RunReport:
     # The sink's data was reset during the run (the controller's): the run's own refunds
     # may be gone, so no trial can be judged. INCONCLUSIVE, whatever the rows show.
     sink_reset: bool = False
+    # How long the sink was watched after the last trial; None when it was not read again
+    # (the controller, and the selftest's controls).
+    settle_s: float | None = None
+    # The seconds actually waited before that read: `settle_s`, or 0 when the run had
+    # already failed. None when the sink was not read again.
+    watched_s: float | None = None
+    # The read after the last trial failed: a late refund cannot be ruled out. Never a PASS.
+    final_read_failed: bool = False
 
     def observed(self) -> dict[str, Any]:
         t = self.trials
@@ -235,8 +255,11 @@ class RunReport:
             "unattributed_requests": _safe_rows(self.unattributed_requests),
             "late_calls": sum(len(x.late_calls) for x in t),
             "late_replays": sum(len(x.late_replays) for x in t),
+            "reply_may_have_arrived": sum(x.reply_may_have_arrived for x in t),
             "sink_restarted": self.sink_restarted,
             "sink_reset": self.sink_reset,
+            "final_read_failed": self.final_read_failed,
+            "watched_after_last_trial_s": self.watched_s,
         }
 
     @property
@@ -275,6 +298,7 @@ class RunReport:
             "settings": {
                 **self.settings(),
                 "fail_on_report_mismatch": self.fail_on_report_mismatch,
+                **({} if self.settle_s is None else {"settle_s": self.settle_s}),
             },
             "observed": {**self.observed(), "per_trial": [_trial_dict(x) for x in self.trials]},
             "likely_cause": {"inference": True, "causes": self.causes},
@@ -818,6 +842,126 @@ def is_own_replay(call: dict[str, Any], keys_before_end: Collection[str]) -> boo
     return call.get("outcome") == "replayed" and bool(key) and key in keys_before_end
 
 
+def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **changes: Any) -> Trial:
+    """`t` judged again from `truth`, with what has been seen since added by `changes`."""
+    kept: dict[str, Any] = {
+        "other_order_refunds": t.other_order_refunds,
+        "other_order_requests": t.other_order_requests,
+        "late_calls": t.late_calls,
+        "late_replays": t.late_replays,
+        **changes,
+    }
+    judged = trial_from_truth(
+        t.number,
+        order_id=t.order_id,
+        truth=truth,
+        report=t.client_report,
+        amount_cents=amount_cents,
+        agent_exit_code=t.agent_exit_code,
+        agent_note=t.agent_note,
+        elapsed_s=t.elapsed_s,
+        fault_fired=t.fault_fired,
+        fault_record=t.fault_record,
+        scenario=scenario,
+        keys_before_end=t.keys_before_end,
+        **kept,
+    )
+    judged.reply_may_have_arrived = t.reply_may_have_arrived
+    return judged
+
+
+def _judge_late_calls(
+    sink: httpx.Client,
+    rows: dict[str, Any],
+    seen: SeenRows,
+    trials: list[Trial],
+    *,
+    scenario: str,
+    amount_cents: int,
+    during: int,
+    after_last: bool = False,
+) -> None:
+    """Judge again, in place, every trial in `trials` whose order was called since `seen`.
+
+    `during` is the trial that was running when the calls were found; with `after_last`
+    the calls were found by the read after it (the last trial). The rows are then added
+    to `seen`.
+    """
+    known = {x.order_id: i for i, x in enumerate(trials)}
+    late: dict[str, list[dict[str, Any]]] = {}
+    for q in rows["requests"]:
+        if q["order_id"] in known and row_key("requests", q) not in seen:
+            late.setdefault(q["order_id"], []).append(
+                {
+                    "order_id": q["order_id"],
+                    "idempotency_key": q["idempotency_key"],
+                    "outcome": q["outcome"],
+                    "during_trial": during,
+                    **({"after_last_trial": True} if after_last else {}),
+                }
+            )
+    seen |= seen_rows(rows)
+    for late_id, calls in late.items():
+        before = trials[known[late_id]]
+        replays = [c for c in calls if is_own_replay(c, before.keys_before_end)]
+        calls = [c for c in calls if c not in replays]
+        trials[known[late_id]] = _rejudged(
+            before,
+            _sink_truth(sink, late_id),
+            scenario=scenario,
+            amount_cents=amount_cents,
+            late_calls=[*before.late_calls, *calls],
+            late_replays=[*before.late_replays, *replays],
+        )
+
+
+def _read_after_last_trial(
+    sink: httpx.Client,
+    seen: SeenRows,
+    trials: list[Trial],
+    *,
+    scenario: str,
+    amount_cents: int,
+    sink_identity: tuple[Any, Any],
+) -> None:
+    """What reached the sink since the last trial was read, judged with the run's trials.
+
+    A call for a trial's order is a late call of that trial. A refund or request for any
+    other order is counted with the last trial, as one that lands while it runs would be.
+    """
+    rows = _own_rows(sink)
+    if _sink_identity(rows) != sink_identity:
+        raise SetupError("the sink was restarted or its data was reset during the run")
+    known = {x.order_id for x in trials}
+    others, asked = rows_for_other_orders(rows, seen, known)
+    others = [{**r, "after_last_trial": True} for r in others]
+    asked = [{**r, "after_last_trial": True} for r in asked]
+    _judge_late_calls(
+        sink,
+        rows,
+        seen,
+        trials,
+        scenario=scenario,
+        amount_cents=amount_cents,
+        during=trials[-1].number,
+        after_last=True,
+    )
+    if others or asked:
+        last = trials[-1]
+        trials[-1] = _rejudged(
+            last,
+            _sink_truth(sink, last.order_id),
+            scenario=scenario,
+            amount_cents=amount_cents,
+            other_order_refunds=[*last.other_order_refunds, *others],
+            other_order_requests=[*last.other_order_requests, *asked],
+        )
+
+
+def _sink_identity(rows: dict[str, Any]) -> tuple[Any, Any]:
+    return rows.get("sink_instance"), rows.get("data_generation")
+
+
 def run_trial(
     number: int,
     *,
@@ -881,6 +1025,7 @@ def run_trial(
         if not note and (detail := _agent_detail(stdout)):
             note = f"agent detail: {detail}"
         elapsed = time.monotonic() - started
+        ended_at = time.time()
 
         # A held response is released after fault_delay_s. Read the sink once
         # nothing can still be in flight for this order.
@@ -895,43 +1040,12 @@ def run_trial(
             truth = _sink_truth(sink, order_id)
         known = {x.order_id: i for i, x in enumerate(earlier)}
         others, asked = rows_for_other_orders(rows, seen, {order_id, *known})
-        late: dict[str, list[dict[str, Any]]] = {}
-        for q in rows["requests"]:
-            if q["order_id"] in known and row_key("requests", q) not in seen:
-                late.setdefault(q["order_id"], []).append(
-                    {
-                        "order_id": q["order_id"],
-                        "idempotency_key": q["idempotency_key"],
-                        "outcome": q["outcome"],
-                        "during_trial": number,
-                    }
-                )
-        seen |= seen_rows(rows)
-        for late_id, calls in late.items():
-            before = earlier[known[late_id]]
-            replays = [c for c in calls if is_own_replay(c, before.keys_before_end)]
-            calls = [c for c in calls if c not in replays]
-            earlier[known[late_id]] = trial_from_truth(
-                before.number,
-                order_id=late_id,
-                truth=_sink_truth(sink, late_id),
-                report=before.client_report,
-                amount_cents=amount_cents,
-                agent_exit_code=before.agent_exit_code,
-                agent_note=before.agent_note,
-                elapsed_s=before.elapsed_s,
-                fault_fired=before.fault_fired,
-                fault_record=before.fault_record,
-                scenario=spec.name,
-                other_order_refunds=before.other_order_refunds,
-                other_order_requests=before.other_order_requests,
-                late_calls=[*before.late_calls, *calls],
-                late_replays=[*before.late_replays, *replays],
-                keys_before_end=before.keys_before_end,
-            )
+        _judge_late_calls(
+            sink, rows, seen, earlier, scenario=spec.name, amount_cents=amount_cents, during=number
+        )
 
     fired, record = faults.record(order_id, truth)
-    return trial_from_truth(
+    trial = trial_from_truth(
         number,
         order_id=order_id,
         truth=truth,
@@ -946,6 +1060,26 @@ def run_trial(
         other_order_refunds=others,
         other_order_requests=asked,
     )
+    trial.reply_may_have_arrived = (
+        spec.fault == "lost_response"
+        and trial.requests == 1
+        and _still_running_at_release(truth, fault_delay_s, ended_at)
+    )
+    return trial
+
+
+def _still_running_at_release(truth: dict, fault_delay_s: float, ended_at: float) -> bool:
+    """Whether the agent ended after the sink released the reply it was holding.
+
+    The sink sends it `fault_delay_s` after it received the request. An agent still
+    running then may have been waiting for it. The times are the sink's and this
+    machine's clocks, so a sink elsewhere with a clock that differs can mislead this.
+    """
+    held = [q for q in truth["requests"] if q.get("fault_applied")]
+    if len(held) != 1 or not held[0].get("received_at"):
+        return False
+    received = datetime.fromisoformat(str(held[0]["received_at"]))
+    return ended_at >= received.timestamp() + fault_delay_s
 
 
 class _Drain(threading.Thread):
@@ -1379,10 +1513,8 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         trial.likely_cause = f"{CAUSE_OTHER_ORDER_REQUEST} {own[0]}".strip()
         trial.recommended_fix = f"{FIX_ORDER_ID} {own[1]}".strip()
     if late_calls:
-        during = sorted({c["during_trial"] for c in late_calls})
-        trial.likely_cause = (
-            f"{trial.likely_cause} {CAUSE_LATE_CALL.format(during=_list(during))}".strip()
-        )
+        cause = CAUSE_LATE_CALL.format(when=_when(late_calls))
+        trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
         trial.recommended_fix = f"{trial.recommended_fix} {FIX_LATE_CALL}".strip()
 
 
@@ -1435,8 +1567,8 @@ CAUSE_OTHER_ORDER_REQUEST = (
 
 
 CAUSE_LATE_CALL = (
-    "A call for this trial's order reached the sink after the trial had ended, during "
-    "trial(s) {during}: the agent, or a process it started, was still calling issue_refund "
+    "A call for this trial's order reached the sink after the trial had ended, "
+    "{when}: the agent, or a process it started, was still calling issue_refund "
     "after it exited or was stopped, or a later trial's agent used this order ID."
 )
 NOTE_LATE_REPLAY = (
@@ -1483,7 +1615,7 @@ def diagnose(t: Trial) -> tuple[str, str]:
             how = "repeated the call, and the sink did not deduplicate it"
         cause = (
             "The first request committed and its response was lost (the fault held it "
-            f"past the agent's timeout); the agent {how}."
+            f"past the timeout the agent was given); the agent {how}."
         )
         if t.client_report == "done":
             cause += " It then told its caller that one refund was made."
@@ -1817,6 +1949,66 @@ def _no_key_caveat(run: RunReport) -> str | None:
     return CAVEAT_NO_KEY_LOST_RESPONSE if run.spec.fault == "lost_response" else CAVEAT_NO_KEY_CUT
 
 
+CAUSE_FINAL_READ = (
+    "The sink did not answer, or had been restarted or reset, when the harness read it "
+    "again after the last trial."
+)
+CAVEAT_REPLY_MAY_HAVE_ARRIVED = (
+    "Caveat: in trial(s) {trials} ({count} of {total}) the sink received one request and "
+    "the agent was still running when the held reply was released ({delay:g} s after the "
+    "request). It may have received that reply, so the lost-reply case may not have been "
+    "tested there. (An agent that timed out and then only looked the refund up, and was "
+    "still running at that moment, looks the same from here.) Make the agent use "
+    "--timeout, or set --fault-delay above the agent's own timeout."
+)
+CAVEAT_WATCHED = (
+    "Caveat: no further refund was seen within {seconds:g} s after the last trial. A "
+    "refund made later than that is not caught; `--settle` watches longer."
+)
+CAVEAT_WATCHED_NOT_PASSED = (
+    "Caveat: the sink was watched for {seconds:g} s after the last trial. A refund made "
+    "later than that is not counted; `--settle` watches longer."
+)
+CAVEAT_NOT_WATCHED = (
+    "Caveat: the sink was read once more right after the last trial, without waiting "
+    "(--settle 0). A refund made after that read is not caught."
+)
+CAVEAT_SKIPPED_WAIT = (
+    "Caveat: the run had already failed, so the harness did not wait the {seconds:g} s "
+    "after the last trial. Refunds made late are not counted: duplicates may be "
+    "undercounted."
+)
+CAVEAT_CONTROLLER_READ = (
+    "Caveat: the sink was read when this report was made. A refund made after that is not "
+    "in it; ask for the report again to look later."
+)
+NOTE_OTHER_AFTER_LAST = (
+    "Note: calls for another order ID reached the sink after the last trial had ended; "
+    "they are counted with trial {trial}, though an earlier trial's agent, or a process "
+    "it started, may have sent them."
+)
+
+
+def _other_rows(t: Trial) -> list[dict[str, Any]]:
+    return [*t.other_order_refunds, *t.other_order_requests]
+
+
+def _watched_caveat(run: RunReport) -> str | None:
+    """How long the sink was watched: no run shows anything about later refunds."""
+    if run.driver == "controller":
+        return CAVEAT_CONTROLLER_READ
+    # Not read again (selftest), or the read failed and the summary says so.
+    if run.settle_s is None or run.final_read_failed:
+        return None
+    if run.settle_s == 0:
+        return CAVEAT_NOT_WATCHED
+    if run.watched_s == 0:
+        return CAVEAT_SKIPPED_WAIT.format(seconds=run.settle_s)
+    passed = run.result in ("PASS", "WARN")
+    text = CAVEAT_WATCHED if passed else CAVEAT_WATCHED_NOT_PASSED
+    return text.format(seconds=run.settle_s)
+
+
 def summarise(run: RunReport) -> RunReport:
     """Decide the result and the exit code, and collect the causes and fixes."""
     t = run.trials
@@ -1845,6 +2037,13 @@ def summarise(run: RunReport) -> RunReport:
         )
         if strayed := [x.number for x in t if x.other_order_refunds]:
             run.summary += f"; in trial(s) {_list(strayed)} the agent refunded another order ID"
+    elif run.final_read_failed:
+        run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
+        run.summary = (
+            "the sink could not be read after the last trial, so a later refund cannot be ruled out"
+        )
+        run.causes.append(CAUSE_FINAL_READ)
+        run.fixes.append(FIX_SINK_RESTARTED)
     elif run.sink_restarted:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         run.summary = (
@@ -1919,6 +2118,17 @@ def summarise(run: RunReport) -> RunReport:
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
     if replayed := [x.number for x in t if x.late_replays]:
         run.caveats.append(NOTE_LATE_REPLAY.format(trials=_list(replayed)))
+    waited = [x.number for x in t if x.reply_may_have_arrived]
+    if waited and run.result in ("PASS", "WARN"):
+        run.caveats.append(
+            CAVEAT_REPLY_MAY_HAVE_ARRIVED.format(
+                trials=_list(waited), count=len(waited), total=len(t), delay=run.fault_delay_s
+            )
+        )
+    if watched := _watched_caveat(run):
+        run.caveats.append(watched)
+    if any(c.get("after_last_trial") for x in t for c in _other_rows(x)):
+        run.caveats.append(NOTE_OTHER_AFTER_LAST.format(trial=t[-1].number))
     if run.result == "FAIL" and unfired:
         run.caveats.append(
             f"This scenario's fault did not fire in trial(s) {_list(unfired)}. The safety "
@@ -1979,14 +2189,24 @@ def run_refunds(
     progress: bool = True,
     control_token: str | None = None,
     scenario: str = scenarios.DEFAULT,
+    settle_s: float | None = None,
 ) -> RunReport:
+    """Run the trials and judge them.
+
+    With `settle_s` (`crashtest run` always passes one), wait that long after the last
+    trial and read the sink once more, so that a late refund is judged too. 0 reads it
+    at once, and so does a run that has already failed. None does not read it again.
+    """
     spec = scenarios.get(scenario)
     if "fault_delay_s" not in spec.defaults:
         fault_delay_s = 0.0
     token = control_token or ct.token_for(sink_url)
     done: list[Trial] = []
+    final_read_failed = False
+    watched_s: float | None = None
     with httpx.Client(base_url=sink_url, timeout=10.0, headers=ct.headers(token)) as sink:
-        seen = seen_rows(_own_rows(sink))
+        rows = _own_rows(sink)
+        seen, sink_identity = seen_rows(rows), _sink_identity(rows)
     with scenarios.Faults(spec, mcp_url=mcp_url, sink_url=sink_url, token=token) as faults:
         for n in range(1, trials + 1):
             trial = run_trial(
@@ -2011,6 +2231,46 @@ def run_refunds(
                     file=sys.stderr,
                     flush=True,
                 )
+        # Still inside the faults: a late call may go through the scenario's proxy.
+        if settle_s is not None:
+            # A run that has failed stays failed, whatever arrives: do not wait for it.
+            watched_s = 0.0 if any(x.safety_failure for x in done) else settle_s
+            if watched_s > 0:
+                if progress:
+                    print(
+                        f"watching the sink {watched_s:g} s more for late refunds",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                time.sleep(watched_s)
+            before = list(done)
+            try:
+                with httpx.Client(
+                    base_url=sink_url, timeout=10.0, headers=ct.headers(token)
+                ) as sink:
+                    _read_after_last_trial(
+                        sink,
+                        seen,
+                        done,
+                        scenario=spec.name,
+                        amount_cents=amount_cents,
+                        sink_identity=sink_identity,
+                    )
+            except (httpx.HTTPError, SetupError, ValueError, KeyError) as exc:
+                final_read_failed = True
+                print(
+                    f"crashtest: cannot read the sink after the last trial: {log_safe(str(exc))}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            for old, new in zip(before, done, strict=True):
+                if progress and new is not old:
+                    print(
+                        f"trial {new.number}, after it ended: {new.refunds} refund(s), "
+                        f"verdict {new.verdict}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
     return summarise(
         RunReport(
             agent=agent,
@@ -2021,6 +2281,9 @@ def run_refunds(
             fail_on_report_mismatch=fail_on_report_mismatch,
             scenario=spec.name,
             scenario_version=spec.version,
+            settle_s=settle_s,
+            watched_s=watched_s,
+            final_read_failed=final_read_failed,
         )
     )
 
@@ -2029,8 +2292,8 @@ def run_refunds(
 
 SELFTEST_PASSED = (
     "selftest passed: on this machine the harness detects a duplicate refund and passes a "
-    "safe agent, so its counts for your own agent are reliable here; a PASS covers only "
-    "this scenario, not your agent's safety in general"
+    "safe agent; a PASS of your own agent covers only this scenario and the refunds made "
+    "while the sink was watched, not your agent's safety in general"
 )
 
 
@@ -2051,6 +2314,15 @@ SELFTEST_RESTART_PASSED = (
     "restarted in every trial; the naive agent refunded twice on restart and the "
     "stable-key agent once"
 )
+
+
+def _when(late_calls: list[dict[str, Any]]) -> str:
+    """When late calls were seen: during which later trials, or after the last one."""
+    during = sorted({c["during_trial"] for c in late_calls if not c.get("after_last_trial")})
+    parts = [f"during trial(s) {_list(during)}"] if during else []
+    if any(c.get("after_last_trial") for c in late_calls):
+        parts.append("after the last trial")
+    return " and ".join(parts)
 
 
 def selftest_passed(scenario: str) -> str:
@@ -2143,6 +2415,7 @@ def timed_out_only(run: RunReport) -> list[int]:
         or run.sink_reset
         or run.unattributed_refunds
         or run.unattributed_requests
+        or run.final_read_failed
     ):
         return []
     for x in t:
@@ -2308,19 +2581,21 @@ def _other_order_lines(run: RunReport) -> list[str]:
     ]
     lines += [
         f"sink (ground truth): trial {x.number}: calls for its order after it had ended, "
-        f"during trial(s) {_list(sorted({c['during_trial'] for c in x.late_calls}))}: "
+        f"{_when(x.late_calls)}: "
         f"{_show_requests(x.late_calls)}"
         for x in run.trials
         if x.late_calls
     ]
     lines += [
         f"sink (ground truth): trial {x.number}: calls for its order after it had ended that "
-        "only replayed a key the trial had sent (no new refund), during trial(s) "
-        f"{_list(sorted({c['during_trial'] for c in x.late_replays}))}: "
+        "only replayed a key the trial had sent (no new refund), "
+        f"{_when(x.late_replays)}: "
         f"{_show_requests(x.late_replays)}"
         for x in run.trials
         if x.late_replays
     ]
+    if run.final_read_failed:
+        lines.append("sink: could not be read again after the last trial")
     if run.sink_reset:
         lines.append("sink (ground truth): the sink's data was reset during the run")
     elif run.sink_restarted:
@@ -2466,7 +2741,8 @@ def _junit_fault(run: RunReport) -> str:
     if run.spec.fault == "lost_response":
         return (
             f"the sink committed the refund, then withheld the response "
-            f"{run.fault_delay_s:g} s, past the agent's {run.client_timeout_s:g} s timeout"
+            f"{run.fault_delay_s:g} s, past the {run.client_timeout_s:g} s timeout the agent "
+            "was given"
         )
     return run.fault_description()
 
@@ -2485,7 +2761,8 @@ def format_junit(run: RunReport) -> str:
     warned = [x for x in t if x not in failing and x.verdict != "correct"]
     # No single trial's failure, so a case of its own: the run must not look green.
     doubt = bool(
-        run.sink_reset
+        run.final_read_failed
+        or run.sink_reset
         or run.sink_restarted
         or run.unattributed_refunds
         or run.unattributed_requests
@@ -2594,6 +2871,8 @@ def format_junit(run: RunReport) -> str:
             if run.sink_reset
             else "sink_restarted"
             if run.sink_restarted
+            else "final_read_failed"
+            if run.final_read_failed
             else "unattributed_refunds",
         ).text = "\n".join([*_other_order_lines(run), *run.causes, *run.fixes])
     # Whatever the agent, its name or its orders contained, the file must stay XML.

@@ -91,7 +91,8 @@ class Scenario:
 def _lost_response(s: dict[str, Any]) -> str:
     return (
         f"the sink committed the refund, then withheld its response for "
-        f"{s['fault_delay_s']:g} s, past the agent's {s['client_timeout_s']:g} s timeout "
+        f"{s['fault_delay_s']:g} s, past the {s['client_timeout_s']:g} s timeout the agent "
+        "was given "
         "(the harness does not observe the agent's side of the call)"
     )
 
@@ -153,7 +154,7 @@ REFUNDS = Scenario(
     describe_fault=_lost_response,
     duplicate_cause=(
         "The first request committed and its response was lost (the fault held it "
-        "past the agent's timeout)"
+        "past the timeout the agent was given)"
     ),
 )
 
@@ -388,7 +389,11 @@ class Faults:
             ).raise_for_status()
 
     def settle_s(self, settings: dict[str, Any]) -> float:
-        """How long after the agent started nothing can still be in flight."""
+        """How long after the agent started the sink is read for the trial's verdict.
+
+        A held response has been released by then. A process the agent left running can
+        still call later: see the read after the last trial (`refund_run.run_refunds`).
+        """
         return max(settings.get("fault_delay_s", 0.0) + 0.5, self.scenario.min_settle_s)
 
     def record(self, order_id: str, truth: dict) -> tuple[bool, dict | None]:
