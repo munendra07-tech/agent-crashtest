@@ -336,7 +336,7 @@ def test_a_signal_while_the_agent_is_started_still_stops_it(tmp_path, number, ru
         if runner == "_run_agent":
             rr._run_agent(argv, 30.0)
         else:
-            rr._run_killed_after_commit(argv, 30.0, None, "o", Faults())  # type: ignore[arg-type]
+            rr._run_killed_after_commit(argv, 30.0, None, "o", Faults(), 5.0)  # type: ignore[arg-type]
     if not ctrl_c:
         assert stopped.value.code == 128 + number  # type: ignore[union-attr]
     assert started[0].poll() is not None  # stopped, not left running
@@ -369,7 +369,7 @@ def test_a_signal_to_the_process_group_stops_the_agent(tmp_path, name, runner):
     )
     call = {
         "_run_agent": "rr._run_agent(argv, 50)",
-        "_run_killed_after_commit": "rr._run_killed_after_commit(argv, 50, None, 'o', F())",
+        "_run_killed_after_commit": "rr._run_killed_after_commit(argv, 50, None, 'o', F(), 5.0)",
     }[runner]
     harness = (
         # CI may start the tests with SIGHUP ignored, which the agent would inherit.
