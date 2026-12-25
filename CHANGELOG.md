@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`--sink-url` naming this folder's sink as `localhost` or `[::1]` is now sent to the address in the stack file,** so another program on that port cannot get the request or the token
 - **Ctrl+C now prints one line and exits 130,** not a traceback of 50 lines. What was running is stopped as before
 - **Fix: a second `crashtest serve` in the same folder hid the first:** it replaced the stack file and removed it when it stopped. It now refuses to start while the first still answers, and `serve` removes only its own file
 - **Fix: all of the agent's output was kept in memory,** gigabytes for an agent that loops. The last 4 MB or more of each stream are kept; a report line followed by more than that is no longer read

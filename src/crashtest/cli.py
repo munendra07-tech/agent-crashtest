@@ -136,10 +136,14 @@ def _read_state(path: Path = STATE_FILE) -> dict:
 
 
 def _sink_url(explicit: str | None, state_file: Path = STATE_FILE) -> str:
-    if explicit:
-        return explicit.rstrip("/")
-    if env := os.environ.get("CRASHTEST_SINK_URL"):
-        return env.rstrip("/")
+    if asked := explicit or os.environ.get("CRASHTEST_SINK_URL"):
+        try:
+            named = str(_read_state(state_file).get("sink_url") or "")
+        except StackFileError:
+            named = ""
+        # "localhost" and "[::1]" can reach another program on the same port, so a name
+        # for the file's own sink is replaced by the address the file gives.
+        return (named if named and _same_sink(named, asked) else asked).rstrip("/")
     if sink := _read_state(state_file).get("sink_url"):
         return str(sink).rstrip("/")
     return DOCKER_SINK_URL

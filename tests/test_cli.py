@@ -521,6 +521,7 @@ def test_the_controller_takes_the_token_only_for_the_files_sink():
         "https://localhost:8100",
         "http://127.0.0.1:8100@example.com:8100",
         "http://127.0.0.1:x",
+        "http://localhost.evil.com:8100",
     ):
         assert cli._state_token(state, other) is None, other
 
@@ -672,3 +673,14 @@ def test_ctrl_c_prints_one_line_after_cleaning_up(monkeypatch, capsys):
     assert cli.main(["run", "refunds", "--agent", "naive"]) == 130
     assert cleaned == [True]
     assert capsys.readouterr().err == "crashtest: stopped (Ctrl+C)\n"
+
+
+@pytest.mark.parametrize("asked", ["http://localhost:8100", "http://[::1]:8100/"])
+def test_another_name_for_the_files_sink_is_sent_to_the_files_address(tmp_path, monkeypatch, asked):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CRASHTEST_SINK_URL", raising=False)
+    cli.STATE_FILE.write_text(json.dumps({"sink_url": "http://127.0.0.1:8100"}), encoding="utf-8")
+    assert cli._sink_url(asked) == "http://127.0.0.1:8100"
+    monkeypatch.setenv("CRASHTEST_SINK_URL", asked)
+    assert cli._sink_url(None) == "http://127.0.0.1:8100"
+    assert cli._sink_url("http://localhost:8101") == "http://localhost:8101"
