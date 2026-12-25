@@ -100,7 +100,7 @@ def _lost_response(s: dict[str, Any]) -> str:
 def _cut_before_request(s: dict[str, Any]) -> str:
     return (
         "a proxy between the agent and the MCP server withheld the bytes carrying the "
-        "agent's first call for the order and closed the connection; the sink held no "
+        "agent's first refund call for the order and closed the connection; the sink held no "
         "request and no refund for the order at the cut (from the proxy's record and the "
         "sink)"
     )
@@ -166,7 +166,7 @@ CUT_BEFORE_REQUEST = Scenario(
     scope=(
         "What was tested: one simulated refund tool (issue_refund) over MCP and one fault, "
         "a connection cut before the request: a proxy between the agent and the MCP "
-        "server withholds the agent's first call for the order and closes the "
+        "server withholds the agent's first refund call for the order and closes the "
         "connection, so the server never receives it and nothing is refunded. The error "
         "the agent sees is the same as for a cut after the commit. No other effect or "
         "fault is tested."
@@ -177,8 +177,9 @@ CUT_BEFORE_REQUEST = Scenario(
     limitations=(
         "The proxy aborts both sides at once, so the server always learns of the cut; a "
         "silent drop (a connection left open) is not tested.",
-        "The proxy cuts the first call that names the order, which is the read-only "
-        "check_refund_status if the agent looks the order up first.",
+        "The proxy cuts the first call that names the order, leaving out calls of the "
+        "read-only check_refund_status. A lookup is told apart only when its whole message "
+        "is in what the proxy has read when the order ID arrives; otherwise it is cut.",
         "Where the cut falls inside the request (headers passed or not) depends on how "
         "the client's bytes arrive and is not controlled; a cut partway through the body "
         "is not a separate case.",
@@ -195,7 +196,7 @@ CUT_BEFORE_REQUEST = Scenario(
     drop_point="before_request",
     describe_fault=_cut_before_request,
     duplicate_cause=(
-        "The cut withheld the first call before it reached the server, so a single retry "
+        "The cut withheld the first refund call before it reached the server, so a single retry "
         "would have refunded once; the agent made more than one refund call that reached "
         "the server"
     ),

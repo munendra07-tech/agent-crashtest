@@ -145,9 +145,23 @@ def _sink_url(explicit: str | None, state_file: Path = STATE_FILE) -> str:
     return DOCKER_SINK_URL
 
 
+def _same_sink(first: str, second: str) -> bool:
+    """Whether two URLs name one sink: this machine's loopback names count as one host."""
+
+    def key(url: str) -> tuple[str, str, int | None, str]:
+        parsed = httpx.URL(url)  # the parser that will send the request
+        host = "loopback" if parsed.host in control_token.LOOPBACK else parsed.host
+        return parsed.scheme, host, parsed.port, parsed.path.rstrip("/")
+
+    try:
+        return key(first) == key(second)
+    except httpx.InvalidURL:
+        return False
+
+
 def _state_token(state: dict, sink_url: str | None) -> str | None:
     """The stack file's token, only for the sink that file names."""
-    if sink_url and str(state.get("sink_url", "")).rstrip("/") != sink_url.rstrip("/"):
+    if sink_url and not _same_sink(str(state.get("sink_url", "")), sink_url):
         return None
     return state.get("control_token") or None
 
@@ -596,7 +610,7 @@ def _check_report_path(option: str, name: str | None) -> None:
 
 
 def _check_report_paths_differ(args: argparse.Namespace) -> None:
-    """Refuse two report options that name one file: one report would be lost (SetupError)."""
+    """Refuse two report options that name one file, where a report can be lost (SetupError)."""
     from crashtest import refund_run as rr
 
     named: dict[str, str] = {}

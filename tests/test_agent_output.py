@@ -11,9 +11,10 @@ from crashtest import control_token
 from crashtest import refund_run as rr
 
 
-def test_the_agent_writes_utf8_unless_the_user_said_otherwise():
-    assert control_token.agent_env({})["PYTHONIOENCODING"] == "utf-8"
-    assert control_token.agent_env({"PYTHONIOENCODING": ""})["PYTHONIOENCODING"] == "utf-8"
+def test_the_agent_gets_an_error_handler_unless_the_user_said_otherwise():
+    assert control_token.agent_env({})["PYTHONIOENCODING"] == ":backslashreplace"
+    empty = control_token.agent_env({"PYTHONIOENCODING": ""})
+    assert empty["PYTHONIOENCODING"] == ":backslashreplace"
     kept = control_token.agent_env({"PYTHONIOENCODING": "cp1252:replace"})
     assert kept["PYTHONIOENCODING"] == "cp1252:replace"
 
@@ -112,3 +113,46 @@ def test_deeply_nested_output_does_not_end_the_run(stack, tmp_path):
     assert (run.result, run.exit_code, t.refunds) == ("FAIL", 1, 2), run.summary
     assert rr._agent_detail("[" * 100000) == ""
     assert rr._client_report('{"report": "done"}\n' + "[" * 100000) == "done"
+
+
+# Reports "done" only if it reads an accented letter from its own Python child correctly.
+READS_ITS_CHILD = """import subprocess, sys
+child = [sys.executable, "-c", "print('caf\\u00e9')"]
+read = subprocess.run(child, capture_output=True, text=True).stdout.strip()
+print(json.dumps({"report": report if read == "caf\\u00e9" else "unknown"}))"""
+
+
+def test_an_agent_still_reads_its_own_python_child(stack, tmp_path, monkeypatch):
+    """With UTF-8 forced on it, the child's text arrived garbled on Windows: WARN."""
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    run = _run(stack, tmp_path, key=KEY, after=READS_ITS_CHILD)
+    assert (run.result, run.trials[0].client_report) == ("PASS", "done"), run.summary
+
+
+# Also asks for another order, with the first one's key, then prints no readable report.
+ASKS_FOR_ANOTHER_ORDER = """async def other():
+    async with Client(args.mcp_url) as c:
+        await c.call_tool(
+            "issue_refund",
+            {
+                "order_id": "other-" + args.order_id,
+                "amount_cents": int(args.amount_cents),
+                "idempotency_key": "refund-" + args.order_id,
+            },
+            read_timeout_seconds=float(args.timeout),
+        )
+try:
+    asyncio.run(other())
+except (Exception, BaseExceptionGroup):
+    pass
+print("finished")"""
+
+
+def test_an_unreadable_report_keeps_the_other_order_cause(stack, tmp_path):
+    run = _run(stack, tmp_path, key=KEY, after=ASKS_FOR_ANOTHER_ORDER)
+    [t] = run.trials
+    assert run.result == "INCONCLUSIVE", run.summary
+    assert t.likely_cause.startswith(rr.CAUSE_OTHER_ORDER_REQUEST), t.likely_cause
+    assert t.likely_cause.endswith(rr.CAUSE_NO_REPORT_LINE), t.likely_cause
+    assert rr.FIX_ORDER_ID in t.recommended_fix

@@ -251,8 +251,14 @@ NOTE_AFTER_REPLY = """
 @pytest.mark.parametrize(
     ("delay_s", "result"), [(0.0, "INCONCLUSIVE"), (5.0, "FAIL")], ids=["no-hold", "held"]
 )
-def test_a_hold_that_was_over_at_the_kill_is_not_a_tested_fault(tmp_path, stack, delay_s, result):
+def test_a_hold_that_was_over_at_the_kill_is_not_a_tested_fault(
+    tmp_path, stack, monkeypatch, delay_s, result
+):
     """With no hold the agent had its reply before it was killed: that run said PASS."""
+    if not delay_s:
+        # SIGKILL (Linux, macOS) can come before the agent has written its note.
+        kill = rr._kill_tree
+        monkeypatch.setattr(rr, "_kill_tree", lambda proc: (time.sleep(1.5), kill(proc)))
     run = rr.run_refunds(
         agent="note_after_reply",
         agent_cmd=_script(tmp_path, NOTE_AFTER_REPLY.format(folder=str(tmp_path))),
@@ -270,3 +276,25 @@ def test_a_hold_that_was_over_at_the_kill_is_not_a_tested_fault(tmp_path, stack,
     assert t.fault_record["response_held_at_kill"] == (result == "FAIL")
     if result == "INCONCLUSIVE":
         assert "not held" in t.likely_cause and "--fault-delay" in t.recommended_fix
+
+
+def test_an_agent_that_starts_slowly_is_still_tested(tmp_path, stack):
+    """The hold runs from the refund, not from the start: a slow agent is not INCONCLUSIVE."""
+    body = NOTE_AFTER_REPLY.format(folder=str(tmp_path)).replace(
+        "async def main():\n", "async def main():\n        await asyncio.sleep(4)\n"
+    )
+    run = rr.run_refunds(
+        agent="slow_start",
+        agent_cmd=_script(tmp_path, body),
+        mcp_url=stack.mcp_url,
+        sink_url=stack.sink_url,
+        trials=1,
+        client_timeout_s=10.0,
+        fault_delay_s=4.0,
+        control_token=stack.control_token,
+        progress=False,
+        scenario=RESTART,
+    )
+    [t] = run.trials
+    assert t.fault_record["response_held_at_kill"], t.fault_record
+    assert run.result == "FAIL", run.summary

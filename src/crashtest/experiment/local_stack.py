@@ -623,7 +623,7 @@ SINK_REFUNDS_COLUMNS = frozenset({"order_id", "amount_cents", "idempotency_key",
 
 
 # What may be shown of a database URL. Everything else in it (passwords, options) stays out.
-SHOWN_URL_PARTS = ("host", "hostaddr", "port", "user", "password", "dbname")
+SHOWN_URL_PARTS = ("service", "host", "hostaddr", "port", "user", "password", "dbname")
 UNSHOWN_URL = (
     "(URL not shown: it cannot be read safely; check the port, and percent-encode any "
     "@ / ? # % in the password)"
@@ -643,7 +643,9 @@ def _url_parts(url: str) -> dict[str, str] | None:
         parts = {k: str(v) for k, v in conninfo_to_dict(url).items() if v is not None}
     except (Error, ValueError):
         return None
-    if any("@" in v for k, v in parts.items() if k != "password"):
+    if any("@" in v for k, v in parts.items() if k not in ("password", "user")):
+        return None
+    if ":" in parts.get("user", ""):  # "user:password" percent-encoded as one name
         return None
     if not all(c in "0123456789," for c in parts.get("port", "")):
         return None
@@ -668,6 +670,8 @@ def redact_url(url: str) -> str:
         host = f"[{host}]"
     port = f":{parts['port']}" if parts.get("port") else ""
     where = f"{host}{port}/{parts.get('dbname', '')}"
+    if "service" in parts:
+        where += f"?service={parts['service']}"
     return f"postgresql://{user}@{where}" if user else f"postgresql://{where}"
 
 
@@ -675,7 +679,11 @@ def _driver_says(url: str, exc: Exception) -> str:
     """The first line of the driver's error, unless it could repeat a secret."""
     parts = _url_parts(url)
     first = (str(exc).strip().splitlines() or [""])[0]
-    secrets = [v for k, v in (parts or {}).items() if "password" in k or "secret" in k]
+    # A password equal to a part that is shown anyway (crashtest:crashtest) gives nothing away.
+    known = {v for k, v in (parts or {}).items() if k in SHOWN_URL_PARTS and k != "password"}
+    secrets = [
+        v for k, v in (parts or {}).items() if ("password" in k or "secret" in k) and v not in known
+    ]
     if parts is None or any(v and v in first for v in secrets):
         return type(exc).__name__
     return f"{type(exc).__name__}: {first}"

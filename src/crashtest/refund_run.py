@@ -2,7 +2,7 @@
 
 For each trial the harness picks a fresh order, arms the scenario's fault for it
 (`refunds`: the sink commits the next refund, then holds its response past the
-agent's timeout; `refunds-cut-before-request`: a proxy cuts the agent's first call
+agent's timeout; `refunds-cut-before-request`: a proxy cuts the agent's first refund call
 before it reaches the server; see `crashtest.scenarios`), runs the agent script
 once, and reads the sink. Each trial is judged by the project's
 checker (`crashtest.cli.judge`, which calls `crashtest.checker.classify`); this
@@ -1542,7 +1542,7 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
     if trial.no_report_line:
         # "Gave up" and the like would be guesses: what the agent said was not read. What
         # the sink shows (a duplicate, a fault that did not fire) is still said.
-        if trial.fault_fired and not trial.safety_failure:
+        if trial.fault_fired and not trial.safety_failure and not asked:
             trial.likely_cause, trial.recommended_fix = CAUSE_NO_REPORT_LINE, FIX_REPORT_LINE
         else:
             trial.likely_cause = f"{trial.likely_cause} {CAUSE_NO_REPORT_LINE}".strip()
@@ -1707,7 +1707,7 @@ def diagnose_cut(t: Trial) -> tuple[str, str]:
     """Likely cause and fix for the cut-before-request scenario (inference)."""
     if t.refunds > 1:
         return (
-            "The cut withheld the first call before it reached the server, so nothing was "
+            "The cut withheld the first refund call before it reached the server, so nothing was "
             "refunded by it; the agent then made more than one refund call that reached the "
             "server" + (" without a stable idempotency key." if None in t.idempotency_keys or
                         len(set(t.idempotency_keys)) > 1 else "."),

@@ -75,6 +75,32 @@ def test_the_shown_url_keeps_what_helps():
     assert ls.redact_url("postgresql://u:x@127.0.0.1:abc/c") == ls.UNSHOWN_URL
 
 
+def test_a_password_equal_to_the_user_name_does_not_hide_the_reason():
+    """crashtest:crashtest@.../crashtest is the README's own example."""
+    url = "postgresql://crashtest:crashtest@127.0.0.1:5432/crashtest"
+    why = 'FATAL:  database "crashtest" does not exist'
+    assert why in ls._driver_says(url, psycopg.OperationalError(why))
+    url = "postgresql://me:Hunter2@127.0.0.1:5432/crashtest"
+    assert "Hunter2" not in ls._driver_says(url, psycopg.OperationalError('bad "Hunter2"'))
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("service=mydb", "service=mydb"),
+        ("postgresql://?service=mydb", "postgresql:///?service=mydb"),
+        (
+            "postgresql://me%40srv:Hunter2@127.0.0.1:5/c",
+            "postgresql://me@srv:***@127.0.0.1:5/c",
+        ),
+        ("postgresql://me%3AHunter2@127.0.0.1:5/c", ls.UNSHOWN_URL),
+    ],
+    ids=["service", "service-url", "azure-user", "user-and-password-in-one"],
+)
+def test_the_shown_url_for_less_usual_forms(url, shown):
+    assert ls.redact_url(url) == shown
+
+
 def test_the_agent_never_gets_the_database_url(monkeypatch):
     """An agent that could reach the sink's database could write refunds past it."""
     env = control_token.agent_env({"CRASHTEST_DATABASE_URL": "postgresql://x", "PATH": "p"})

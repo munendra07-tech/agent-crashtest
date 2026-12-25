@@ -2,7 +2,7 @@
 
 - The reference scenario, `refunds`, is one registered scenario; its behaviour and
   verdicts are unchanged (the existing tests and tests/test_verdict_properties.py).
-- `refunds-cut-before-request`: a proxy cuts the agent's first call before it reaches
+- `refunds-cut-before-request`: a proxy cuts the agent's first refund call before it reaches
   the server. Ground truth: the sink's rows plus the proxy's record that the call was
   withheld. Both controls from 008: a naive retry refunds once; the error the client
   sees is the same as for a cut after the commit, where the naive retry refunds twice.
