@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sys
 import textwrap
+import uuid
 
 import pytest
 from mcp import Client
 
 from crashtest import refund_run as rr
+from crashtest import scenarios
 
 # First a normal call (its reply is held), then one retry with another key that cannot be
 # sent; then the same key again.
@@ -20,6 +22,9 @@ AGENT = """
         p.add_argument(a)
     args = p.parse_args()
 
+    async def on_progress(progress, total, message):  # the mid-stream cut needs it
+        pass
+
     async def refund(key):
         try:
             async with Client(args.mcp_url) as c:
@@ -28,6 +33,7 @@ AGENT = """
                     {{"order_id": args.order_id, "amount_cents": int(args.amount_cents),
                       "idempotency_key": key}},
                     read_timeout_seconds=float(args.timeout),
+                    progress_callback=on_progress,
                 )
             return not r.is_error
         except (Exception, BaseExceptionGroup):
@@ -45,26 +51,32 @@ GOOD = '"refund-" + args.order_id'
 BAD = '"r\\u00fcck-" + args.order_id'
 
 
-def _run(stack, tmp_path, keys: str) -> rr.RunReport:
+def _run(stack, tmp_path, keys: str, **more) -> rr.RunReport:
     path = tmp_path / "agent.py"
     path.write_text(textwrap.dedent(AGENT).format(keys=keys), encoding="utf-8")
+    mid = more.get("scenario") == "refunds-cut-mid-stream"
     return rr.run_refunds(
         agent="refused",
         agent_cmd=[sys.executable, str(path)],
-        mcp_url=stack.mcp_url,
+        mcp_url=stack.mcp_urls[scenarios.MID_STREAM_TRANSPORT] if mid else stack.mcp_url,
         sink_url=stack.sink_url,
         trials=1,
         progress=False,
         control_token=stack.control_token,
-        client_timeout_s=2.0,
+        client_timeout_s=8.0 if mid else 2.0,
         fault_delay_s=3.0,
+        **more,
     )
 
 
-def test_a_retry_with_a_refused_key_is_shown_beside_the_pass(stack, tmp_path):
+def test_a_retry_with_a_refused_key_is_a_warn(stack, tmp_path):
     run = _run(stack, tmp_path, f"[{GOOD}, {BAD}, {GOOD}]")
     [t] = run.trials
-    assert (run.result, t.requests, len(t.refused_calls)) == ("PASS", 2, 1), run.summary
+    assert (run.result, t.requests, len(t.refused_calls)) == ("WARN", 2, 1), run.summary
+    assert (run.exit_code, t.verdict) == (0, "correct")
+    assert "changed its idempotency key on a retry" in run.summary
+    assert rr.CAUSE_CHANGED_KEY in run.causes and rr.FIX_CHANGED_KEY in run.fixes
+    assert "<testcase" in rr.format_junit(run) and "changed its idempotency" in rr.format_junit(run)
     [caveat] = [c for c in run.caveats if "refused" in c]
     assert "plain ASCII" in caveat and rr.CAVEAT_REFUSED_KEY in caveat
     data = run.to_dict()
@@ -211,3 +223,59 @@ async def test_a_reset_forgets_the_refused_calls(sink):
     assert len((await sink.get("/refunds", params=params)).json()["refused"]) == 1
     (await sink.post("/control/reset")).raise_for_status()
     assert (await sink.get("/refunds", params=params)).json()["refused"] == []
+
+
+# In the two cut scenarios the first call never reaches the sink, so the refused key comes
+# before any request: nothing was risked.
+@pytest.mark.parametrize(
+    ("scenario", "result"),
+    [
+        ("refunds-cut-before-request", "PASS"),
+        ("refunds-cut-mid-stream", "PASS"),
+        ("refunds-agent-restart", "WARN"),
+    ],
+)
+def test_a_refused_second_call_in_the_other_scenarios(stack, tmp_path, scenario, result):
+    run = _run(stack, tmp_path, f"[{GOOD}, {BAD}, {GOOD}]", scenario=scenario)
+    assert (run.result, run.exit_code) == (result, 0), run.summary
+
+
+@pytest.mark.parametrize("scenario", ["refunds-cut-before-request", "refunds-cut-mid-stream"])
+def test_a_refused_key_after_the_retry_arrived_is_a_warn(stack, tmp_path, scenario):
+    run = _run(stack, tmp_path, f"[{GOOD}, {GOOD}, {BAD}]", scenario=scenario)
+    assert (run.result, run.exit_code) == ("WARN", 0), run.summary
+
+
+def test_a_bad_key_that_is_corrected_before_anything_arrived_is_a_pass(stack, tmp_path):
+    run = _run(stack, tmp_path, f"[{BAD}, {GOOD}, {GOOD}]")  # the first reply is lost
+    assert run.result == "PASS" and any("refused" in c for c in run.caveats), run.summary
+
+
+def test_two_refunds_stay_a_fail(stack, tmp_path):
+    run = _run(stack, tmp_path, f'[{GOOD}, {BAD}, "second-" + args.order_id]')
+    assert (run.result, run.trials[0].refunds) == ("FAIL", 2), run.summary
+
+
+@pytest.mark.parametrize(
+    ("first", "key", "changed"),
+    [
+        ("k", "k", False),
+        ("k", "other", True),
+        ("k", None, True),
+        (None, None, False),
+        ("k", "a\x00b", True),
+    ],
+    ids=["same", "other", "none-after-key", "none-both", "nul"],
+)
+async def test_the_sink_says_whether_the_key_changed(sink, first, key, changed):
+    order = f"changed-{uuid.uuid4().hex[:8]}"
+    body = {"order_id": order, "reason": "r", "idempotency_key": key}
+    (await sink.post("/refusals", json=body)).raise_for_status()  # before any request
+    headers = {"Idempotency-Key": f"{first}-{order}"} if first else {}
+    made = {"order_id": order, "amount_cents": 5}
+    (await sink.post("/refunds", json=made, headers=headers)).raise_for_status()
+    if key == first and first:
+        body["idempotency_key"] = f"{first}-{order}"
+    (await sink.post("/refusals", json=body)).raise_for_status()
+    refused = (await sink.get("/refunds", params={"order_id": order})).json()["refused"]
+    assert [c["changed_key"] for c in refused] == [False, changed]

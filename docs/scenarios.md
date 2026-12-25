@@ -35,6 +35,8 @@ crashtest run refunds-agent-restart --agent naive
 
 The test controller ([controller.md](controller.md)) runs the first three (for `refunds-cut-mid-stream`, on the second MCP server that `crashtest serve` starts for it): `create_test_run` takes `scenario`, and its result gives the URL the agent must use (for the cut, the proxy's). It does not run `refunds-agent-restart`: the developer's client runs the agent there, so the harness has no process to kill.
 
+In every scenario, a run that would be PASS is a WARN (exit code 0) when the refund server refused a call with another idempotency key after the sink had already received a request for the order: only that refusal stopped a second refund request. The tables below show the results without such a call.
+
 ## `refunds`: lost response after the commit
 
 What the agent sees: its call times out; the refund has already been made. A naive retry refunds twice (FAIL); a retry with a stable idempotency key gets the stored refund back (PASS). Selftest controls: the naive example agent must FAIL with a duplicate in every trial, the stable-key one must PASS, and the fault must be confirmed in every trial. Limitations: the README's "Limitations" section.

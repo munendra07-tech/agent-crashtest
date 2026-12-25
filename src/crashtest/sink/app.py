@@ -215,10 +215,31 @@ async def create_refund(
     )
 
 
+async def _changed_key(body: RefusalRequest) -> bool:
+    """Did the order already have a request, and none with the refused call's key?
+
+    Asked as the refusal arrives, so a request that comes later does not count.
+    """
+    key = body.idempotency_key
+    key = key.replace("\x00", "\\0") if key else None  # PostgreSQL takes no NUL
+    try:
+        async with app.state.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT count(*) AS seen, "
+                "count(*) FILTER (WHERE idempotency_key IS NOT DISTINCT FROM %s::text) AS same "
+                "FROM request_log WHERE order_id = %s",
+                (key, body.order_id),
+            )
+            row = await cur.fetchone()
+    except psycopg.Error:
+        return False  # not known: the call is still noted
+    return row["seen"] > 0 and row["same"] == 0
+
+
 @app.post("/refusals")
 async def record_refusal(body: RefusalRequest) -> dict:
     """A refund call the MCP server refused: no refund, but the report should show it."""
-    app.state.refused.append(body.model_dump())
+    app.state.refused.append({**body.model_dump(), "changed_key": await _changed_key(body)})
     return {"recorded": True}
 
 
@@ -240,7 +261,7 @@ async def list_refunds(order_id: Annotated[str, Query(min_length=1)]) -> dict:
         )
         requests = await cur.fetchall()
     refused = [
-        {"idempotency_key": r["idempotency_key"], "reason": r["reason"]}
+        {k: r[k] for k in ("idempotency_key", "reason", "changed_key")}
         for r in app.state.refused
         if r["order_id"] == order_id
     ]

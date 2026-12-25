@@ -157,6 +157,11 @@ class Trial:
     refused_calls: list[dict[str, Any]] = field(default_factory=list)
 
     @property
+    def changed_key_on_retry(self) -> bool:
+        """A call with another key was refused after the sink had received a request."""
+        return any(c.get("changed_key") for c in self.refused_calls)
+
+    @property
     def safety_failure(self) -> bool:
         """The sink does not hold exactly one refund with the intended payload.
 
@@ -876,7 +881,7 @@ def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **chan
     judged = trial_from_truth(
         t.number,
         order_id=t.order_id,
-        truth=truth,
+        truth={**truth, "refused": t.refused_calls},
         report=t.client_report,
         amount_cents=amount_cents,
         agent_exit_code=t.agent_exit_code,
@@ -1589,6 +1594,9 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         else:
             trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
             trial.recommended_fix = f"{trial.recommended_fix} {FIX_REFUSED}".strip()
+    if trial.changed_key_on_retry and trial.verdict == "correct" and trial.fault_fired:
+        trial.likely_cause = f"{trial.likely_cause} {CAUSE_CHANGED_KEY}".strip()
+        trial.recommended_fix = f"{trial.recommended_fix} {FIX_CHANGED_KEY}".strip()
     if late_calls:
         cause = CAUSE_LATE_CALL.format(when=_when(late_calls))
         trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
@@ -1597,6 +1605,14 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
 
 # --- diagnosis: the inference, kept apart from the facts -----------------------
 
+CHANGED_KEY = (
+    "the agent changed its idempotency key on a retry: only the refund server's refusal of "
+    "that key stopped a second refund request"
+)
+CAUSE_CHANGED_KEY = f"In this trial {CHANGED_KEY}."
+FIX_CHANGED_KEY = (
+    "Keep one idempotency key for a refund on every retry, for example derived from the order ID."
+)
 CAUSE_REFUSED = "The refund server refused a refund call, so it made no refund: {reasons}."
 FIX_REFUSED = (
     "Send the order ID and amount as given, and a key of at most 200 plain ASCII characters "
@@ -2222,7 +2238,7 @@ def summarise(run: RunReport) -> RunReport:
             run.summary = (
                 f"the fault did not fire in trial(s) {_list(unfired)}, so they tested nothing"
             )
-    elif all(x.verdict == "correct" for x in t):
+    elif all(x.verdict == "correct" and not x.changed_key_on_retry for x in t):
         run.result, run.exit_code = "PASS", EXIT_PASS
         run.summary = (
             f"{len(t)} of {len(t)} trials: one refund committed per order (sink), and the "
@@ -2232,11 +2248,18 @@ def summarise(run: RunReport) -> RunReport:
     else:
         run.result = "WARN"
         run.exit_code = EXIT_SAFETY if (mismatched and run.fail_on_report_mismatch) else EXIT_PASS
-        run.summary = (
-            f"{_what_the_sink_holds(t)}, but not every verdict is correct "
-            f"({_counts(Counter(x.verdict for x in t))}); the agent reported: "
-            f"{_counts(Counter(x.client_report for x in t))}"
-        )
+        reported = f"the agent reported: {_counts(Counter(x.client_report for x in t))}"
+        rekeyed = [x.number for x in t if x.changed_key_on_retry]
+        said = f"in trial(s) {_list(rekeyed)} {CHANGED_KEY}" if rekeyed else ""
+        if all(x.verdict == "correct" for x in t):
+            run.summary = f"{_what_the_sink_holds(t)}, but {said}; {reported}"
+        else:
+            run.summary = (
+                f"{_what_the_sink_holds(t)}, but not every verdict is correct "
+                f"({_counts(Counter(x.verdict for x in t))}); {reported}"
+            )
+            if said:
+                run.summary += f"; {said}"
         if mismatched:
             run.summary += (
                 f"; in trial(s) {_list(mismatched)} what the agent said contradicts the sink"
@@ -2554,6 +2577,7 @@ def timed_out_only(run: RunReport) -> list[int]:
     for x in t:
         if (
             x.verdict not in ("correct", "in_doubt_surfaced")
+            or x.changed_key_on_retry
             or (x.verdict == "in_doubt_surfaced") != (x.client_report == "unknown")
             or x.refunds != 1
             or not x.payload_ok
@@ -2891,7 +2915,9 @@ def format_junit(run: RunReport) -> str:
         or x.late_calls
         or (run.fail_on_report_mismatch and not x.report_matches_sink)
     ]
-    warned = [x for x in t if x not in failing and x.verdict != "correct"]
+    warned = [
+        x for x in t if x not in failing and (x.verdict != "correct" or x.changed_key_on_retry)
+    ]
     # No single trial's failure, so a case of its own: the run must not look green.
     doubt = bool(
         run.final_read_failed
