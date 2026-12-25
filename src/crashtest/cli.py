@@ -682,7 +682,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         with ExitStack() as cleanup:
             stack = _start_stack(args.data_dir, cleanup, (spec.transport,), args.database_url)
             run = rr.run_refunds(
-                agent=args.agent,
+                # A file name need not be valid UTF-8 (Linux), and the report must be.
+                agent=args.agent.encode("utf-8", "backslashreplace").decode("utf-8"),
                 agent_cmd=agent_cmd,
                 mcp_url=_scenario_mcp_url(stack, spec),
                 sink_url=stack.sink_url,

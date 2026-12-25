@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: an agent file whose name is not valid UTF-8 lost the report** (exit 2 and empty report files after a finished run)
 - **Fix: the GitHub Action's summary could show an old PASS beside exit code 2,** read from the JUnit report an earlier step had left under the same name
 - **Fix: experiment 006 forgot money already spent when the API failed inside a trial,** took `--total-budget-usd 0` as not given, and had no limit at all with `--budget-usd nan`
 - **A refund call that the refund server refuses now says why, and shows in the report** (a key that is not plain ASCII, holds a line break or an outer space or is longer than 200 characters, or an impossible amount). The agent got an error without a reason and the report did not mention the call. **Verdicts are unchanged**: such a call made no refund; a caveat names it, and says when it used another key

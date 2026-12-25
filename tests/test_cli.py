@@ -600,3 +600,21 @@ def test_the_largest_allowed_number_is_accepted(monkeypatch, flag, value, name):
     monkeypatch.setattr(rr, "run_refunds", fake_run)
     assert cli.main(["run", "refunds", "--agent", "naive", flag, value]) == rr.EXIT_ENVIRONMENT
     assert seen[name] == int(value)
+
+
+def test_an_agent_name_that_is_not_utf8_does_not_lose_the_report(tmp_path, monkeypatch, stack):
+    """The run was a PASS, and then every report file came out empty, with exit 2."""
+    example = Path(__file__).resolve().parents[1] / "examples" / "stable_key_agent.py"
+    name = "caf\udce9.py"  # how Python names a file whose name holds the byte E9
+    try:
+        (tmp_path / name).write_bytes(example.read_bytes())
+    except (OSError, UnicodeError):
+        pytest.skip("this filesystem takes only valid names")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_start_stack", lambda *args, **kwargs: stack)
+    reports = {"--output": "r.txt", "--junit-file": "r.xml", "--markdown-file": "r.md"}
+    flags = [x for pair in reports.items() for x in pair]
+    argv = ["run", "refunds", "--agent", name, "--trials", "1", "--settle", "0", *flags]
+    assert cli.main(argv) == 0
+    for written in reports.values():
+        assert "caf\\udce9.py" in (tmp_path / written).read_text(encoding="utf-8"), written
