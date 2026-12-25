@@ -712,13 +712,28 @@ def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> 
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') "
                 "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
-                "AND n.nspname NOT LIKE 'pg\\_%'"
+                "AND n.nspname NOT LIKE 'pg\\_%' "
+                "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d "
+                "WHERE d.classid = 'pg_catalog.pg_class'::regclass "
+                "AND d.objid = c.oid AND d.deptype = 'e')"
             ).fetchall()
             columns = {
                 r[0]
                 for r in conn.execute(
                     "SELECT column_name FROM information_schema.columns "
                     "WHERE table_schema = %s AND table_name = 'refunds'",
+                    (schema,),
+                ).fetchall()
+            }
+            # pg_attribute lists the columns even of a table this user has no rights on.
+            made = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT a.attname FROM pg_catalog.pg_attribute a "
+                    "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = %s AND c.relname = 'refunds' "
+                    "AND a.attnum > 0 AND NOT a.attisdropped",
                     (schema,),
                 ).fetchall()
             }
@@ -741,6 +756,11 @@ def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> 
     if any(t == "refunds" for s, t in tables if s == schema) and not (
         columns >= SINK_REFUNDS_COLUMNS
     ):
+        if made >= SINK_REFUNDS_COLUMNS:
+            raise RuntimeError(
+                f"{where} has crashtest's tables, made by another user, and this user cannot "
+                "use them; connect as that user, or use an empty database"
+            )
         raise RuntimeError(
             f"{where} has a refunds table that is not the sink's (it lacks "
             f"{', '.join(sorted(SINK_REFUNDS_COLUMNS - columns))}); use an empty database"

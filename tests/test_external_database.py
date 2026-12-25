@@ -167,8 +167,17 @@ def test_run_refuses_a_shared_database_before_starting_anything(fresh_db, capsys
 
 @pytest.mark.parametrize(
     "made",
-    ["TABLE customers (id INT)", "MATERIALIZED VIEW customers AS SELECT 1 AS id"],
-    ids=["table", "materialized-view"],
+    [
+        "TABLE customers (id INT)",
+        "MATERIALIZED VIEW customers AS SELECT 1 AS id",
+        "VIEW customers AS SELECT 1 AS id",
+        "TABLE customers (id INT) PARTITION BY RANGE (id)",
+        "FOREIGN DATA WRAPPER nothing; CREATE SERVER far FOREIGN DATA WRAPPER nothing; "
+        "CREATE FOREIGN TABLE customers (id INT) SERVER far",
+        "EXTENSION IF NOT EXISTS vector; CREATE SCHEMA theirs; "
+        "ALTER EXTENSION vector ADD SCHEMA theirs; CREATE TABLE theirs.customers (id INT)",
+    ],
+    ids=["table", "materialized-view", "view", "partitioned", "foreign", "extension-schema"],
 )
 def test_another_users_table_is_seen(fresh_db, made):
     """A user without rights on it did not see it, and the database was accepted."""
@@ -184,4 +193,28 @@ def test_another_users_table_is_seen(fresh_db, made):
     finally:
         with psycopg.connect(fresh_db, autocommit=True) as admin:
             admin.execute(f"REVOKE CREATE ON SCHEMA public FROM {name}")
+            admin.execute(f"DROP ROLE {name}")
+
+
+def test_what_an_extension_made_does_not_count(fresh_db):
+    """pg_buffercache and others add a view of their own; the database was still ours."""
+    with psycopg.connect(fresh_db, autocommit=True) as admin:
+        admin.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        admin.execute("CREATE VIEW extension_view AS SELECT 1 AS id")
+        admin.execute("ALTER EXTENSION vector ADD VIEW extension_view")
+    ls.check_dedicated_database(fresh_db)
+
+
+def test_crashtests_own_tables_of_another_user_are_named_as_such(fresh_db):
+    name = f"ct_user_{uuid.uuid4().hex[:12]}"
+    columns = ", ".join(f"{c} TEXT" for c in sorted(ls.SINK_REFUNDS_COLUMNS))
+    with psycopg.connect(fresh_db, autocommit=True) as admin:
+        admin.execute(f"CREATE TABLE refunds ({columns})")
+        admin.execute(f"CREATE ROLE {name} LOGIN PASSWORD 'fake-pw'")
+    try:
+        limited = make_conninfo(fresh_db, user=name, password="fake-pw")
+        with pytest.raises(RuntimeError, match="made by another user"):
+            ls.check_dedicated_database(limited)
+    finally:
+        with psycopg.connect(fresh_db, autocommit=True) as admin:
             admin.execute(f"DROP ROLE {name}")

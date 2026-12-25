@@ -70,7 +70,7 @@ Or from the Git tag: `pip install "agent-crashtest[local] @ git+https://github.c
 crashtest selftest --database-url postgresql://USER:PASSWORD@127.0.0.1:5432/crashtest
 ```
 
-The variable `CRASHTEST_DATABASE_URL` works too. crashtest refuses a database that holds any table or view besides its own tables (`refunds`, `request_log`, `faults`, `sink_meta`), whoever owns it, so a test refund can never land among real data. It hides the password in everything it prints, and never passes the URL to your agent.
+The variable `CRASHTEST_DATABASE_URL` works too. crashtest refuses a database that holds any table or view besides its own tables (`refunds`, `request_log`, `faults`, `sink_meta`), whoever owns it (those of an extension do not count), so a test refund can never land among real data. It hides the password in everything it prints, and never passes the URL to your agent.
 
 ### Common install failures
 
