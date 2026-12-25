@@ -1,10 +1,10 @@
 # Worked example: one refund per order, and evidence that cannot tell
 
-**A proposal for discussion.** It applies the idea of constraint observability from [OPBPSPPCDD](https://github.com/vwnb/OPBPSPPCDD) (its [agent observability example](https://github.com/vwnb/OPBPSPPCDD/blob/bcca9a0e/docs/worked-example-agent-observability.md)) to a case measured in this repository. It is not part of that framework and has not been reviewed or endorsed by its author.
+**A proposal for discussion.** It applies the idea of constraint observability from [OPBPSPPCDD](https://github.com/vwnb/OPBPSPPCDD) to a case measured in this repository. It is not part of that framework and has not been reviewed or endorsed by its author.
 
 ## The point
 
-That example asks how an agent could observe that a constraint applied, and when: a **channel** and a **timing**. This case suggests a third attribute, **discrimination**: can the evidence tell a satisfied constraint from a violated one, or an effect that happened from one that did not?
+Constraint observability asks how an agent could observe that a constraint applied, and when: a **channel** and a **timing**. This case suggests a third attribute, **discrimination**: can the evidence tell a satisfied constraint from a violated one, or an effect that happened from one that did not?
 
 Evidence can arrive on a clear channel, in good time, and still not answer that.
 
