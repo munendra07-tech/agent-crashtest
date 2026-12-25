@@ -643,6 +643,39 @@ def test_a_stale_stack_file_does_not_block_a_start(stack, tmp_path, monkeypatch,
     assert cli._running_stack() is None
 
 
+def test_a_hung_sink_is_not_taken_for_gone(tmp_path, monkeypatch):
+    def hangs(*args, **kwargs):
+        raise httpx.ReadTimeout("no answer")
+
+    monkeypatch.chdir(tmp_path)
+    state = {"sink_url": "http://127.0.0.1:8100", "control_token": "t"}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(cli.httpx, "get", hangs)
+    assert cli._running_stack() == "http://127.0.0.1:8100"
+
+
+def test_serve_on_its_way_out_leaves_the_file_of_a_later_one(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    mine = SimpleNamespace(
+        mcp_url="http://m", mcp_urls={}, sink_url="http://s", control_token="mine"
+    )
+    theirs = json.dumps({"control_token": "theirs"})
+
+    def another_serve_writes_then_stop():
+        cli.STATE_FILE.write_text(theirs, encoding="utf-8")
+        raise KeyboardInterrupt
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "crashtest.experiment.local_stack.local_stack", lambda *a, **k: nullcontext(mine)
+    )
+    monkeypatch.setattr(cli, "_idle", another_serve_writes_then_stop)
+    assert cli.main(["serve", "--data-dir", str(tmp_path / "pg")]) == 0
+    assert cli.STATE_FILE.read_text(encoding="utf-8") == theirs
+
+
 def test_serve_leaves_a_stack_file_that_is_not_its_own(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

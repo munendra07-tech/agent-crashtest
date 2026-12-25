@@ -212,6 +212,8 @@ def _running_stack() -> str | None:
             timeout=5.0,
             trust_env=False,
         )
+    except httpx.ReadTimeout:
+        return sink  # it took the connection and does not answer: hung, not gone
     except (StackFileError, httpx.HTTPError, httpx.InvalidURL, ValueError):
         return None
     return None if r.status_code in (401, 403, 404) else sink
