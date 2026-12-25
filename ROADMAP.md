@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 29 November 2026. Two tracks: the **tool** (`crashtest`, what you install) and the **research** behind it (milestones M1 to M5 below, each ending with something measured and written up).
+Updated 25 December 2026. Two tracks: the **tool** (`crashtest`, what you install) and the **research** behind it (milestones M1 to M5 below, each ending with something measured and written up).
 
 ## The tool
 
@@ -12,10 +12,11 @@ Released (see [CHANGELOG.md](CHANGELOG.md)):
 - [x] 0.5.0: a fourth scenario, `refunds-agent-restart` (the agent's own process crashes after the refund committed and is restarted); fixes from the first independent tester report (#21)
 - [x] 0.6.0: a PASS report that says the agent's `done` is not verified; strict settings in the framework examples; an OpenAI Agents SDK example; the Action's `scenario: every`; clearer startup errors (from three independent reviews, #22)
 - [x] 0.6.1: `crashtest init-agent` (a ready-to-edit agent script) and `--database-url` (your own PostgreSQL over TCP, for sandboxes and containers)
+- [x] 0.6.2 to 0.6.6: fixes for fresh installs, Python 3.13 and ARM, and Codespaces; `--agent-timeout`; a password on the bundled database and secrets kept out of reports; a Google ADK example; experiment 006b; six fixes from testing 0.6.5 as a new user (one of them: a refund under another order ID is now a FAIL)
 
 Next:
 - [ ] Independent tester reports (the goal: 5, on at least 2 setups; the first came in for 0.4.1, #21); share yours in [Discussions](https://github.com/munendra07-tech/agent-crashtest/discussions/16)
-- [ ] Verify the remaining client guides: Claude Code (#18), VS Code or Cursor (#19), Claude Desktop on macOS (#20)
+- [ ] Verify the remaining client guides: Cursor (#19) and Claude Desktop on macOS (#20). Claude Code (#18) and VS Code were each run once by hand, on Windows
 - [ ] More example agents for other clients and frameworks (#9)
 - [ ] A partial-refund scenario: two legitimate refunds on one order, each with its own ID, so a test shows that a key per order is not enough there (from a tester report, December 2026)
 - [ ] Independent workers: two workers on the same refund job must derive the same key (Sai's proposal; design in [docs/proposals/independent-workers.md](docs/proposals/independent-workers.md))

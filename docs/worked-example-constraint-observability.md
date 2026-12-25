@@ -1,6 +1,6 @@
 # Worked example: one refund per order, and evidence that cannot tell
 
-**A proposal for discussion.** It applies the idea of constraint observability from [OPBPSPPCDD](https://github.com/vwnb/OPBPSPPCDD) (its [agent observability example](https://github.com/vwnb/OPBPSPPCDD/blob/main/docs/worked-example-agent-observability.md)) to a case measured in this repository. It is not part of that framework and has not been reviewed or endorsed by its author.
+**A proposal for discussion.** It applies the idea of constraint observability from [OPBPSPPCDD](https://github.com/vwnb/OPBPSPPCDD) (its [agent observability example](https://github.com/vwnb/OPBPSPPCDD/blob/bcca9a0e/docs/worked-example-agent-observability.md)) to a case measured in this repository. It is not part of that framework and has not been reviewed or endorsed by its author.
 
 ## The point
 

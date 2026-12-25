@@ -6,13 +6,13 @@ A short guide for developers deciding whether `agent-crashtest` fits what they n
 
 > When a refund tool's response is lost, or the connection drops before or during the call, does my agent refund once, twice, or not at all, and does it tell the truth about it?
 
-It answers from the database that holds the refunds, not from what the agent says. Its scope is narrow: one simulated refund tool over MCP and three faults (`refunds`, `refunds-cut-before-request`, `refunds-cut-mid-stream`). See [scenarios.md](scenarios.md) and the README's limitations.
+It answers from the database that holds the refunds, not from what the agent says. Its scope is narrow: one simulated refund tool over MCP and four faults (`refunds`, `refunds-cut-before-request`, `refunds-cut-mid-stream`, `refunds-agent-restart`). See [scenarios.md](scenarios.md) and the README's limitations.
 
 ## Side by side
 
 | Tool or approach | Question it answers | Injects faults? | Judges the outcome? | Where it fits |
 |---|---|---|---|---|
-| **agent-crashtest** | Does my agent duplicate, or wrongly report, a refund after a lost response or a cut connection? | Yes: three MCP transport faults | Yes: counts refunds in its own sink (PASS, WARN, FAIL, INCONCLUSIVE) | Your own agent or MCP client, locally or in CI, in minutes |
+| **agent-crashtest** | Does my agent duplicate, or wrongly report, a refund after a lost response or a cut connection? | Yes: three MCP transport faults and a restart of the agent's process | Yes: counts refunds in its own sink (PASS, WARN, FAIL, INCONCLUSIVE) | Your own agent or MCP client, locally or in CI, in minutes |
 | **[MCP Inspector](https://github.com/modelcontextprotocol/inspector)** | Does my MCP server list and run its tools correctly? | No | No: you look at the responses | Building or debugging an MCP server by hand |
 | **A generic network fault proxy** (for example [Toxiproxy](https://github.com/Shopify/toxiproxy)) | What happens to my system when a connection is slow, cut or refused? | Yes, at TCP level, for any service | No: you bring your own check of what happened | Fault testing across your whole stack; you write the oracle and the scenario |
 | **Unit tests with a mocked tool** | Does my retry code do what I wrote? | Only what you mock | Only what you assert | Fast checks of your own logic; they don't show what a real transport or server does |
@@ -31,7 +31,7 @@ It answers from the database that holds the refunds, not from what the agent say
 ## What `agent-crashtest` does not do
 
 - It doesn't test your real payment provider, your MCP server, or effects other than its own simulated refund.
-- It doesn't kill your agent's process or test crashes inside your agent (the experiments in [research.md](research.md) did; `crashtest run` doesn't yet).
+- Its one crash test (`refunds-agent-restart`) kills the agent's process after the refund committed and starts it again. It doesn't test crashes at other points inside your agent (the experiments in [research.md](research.md) did).
 - It doesn't measure how often a model changes a tool's arguments when it retries.
 - It doesn't benchmark or rank agents: each run is a repeatable check of one configuration, with a small number of trials.
 
