@@ -168,8 +168,10 @@ def _drained(*chunks: bytes) -> rr._Drain:
 
 
 def test_only_the_last_part_of_the_output_is_kept():
-    drain = _drained(*[b"retrying ...\n" * 5000] * 1000, b'{"report": "done"}\n')  # 65 MB
+    chunks = [b"first\n", *[b"retrying ...\n" * 5000] * 1000]  # 65 MB
+    drain = _drained(*chunks, b'{"report": "done"}\n')
     assert len(drain._data) <= 2 * rr.OUTPUT_KEEP
+    assert "first" not in drain.text()
     assert rr._client_report(drain.text()) == "done"
 
 
@@ -191,3 +193,21 @@ def test_an_agent_that_prints_megabytes_is_still_judged(stack, tmp_path):
     flood = 'print(("retrying " * 100 + "\\n") * 20000)\n' + REPORT
     run = _run(stack, tmp_path, key=KEY, after=flood)
     assert (run.result, run.trials[0].client_report) == ("PASS", "done"), run.summary
+
+
+def test_a_restart_scenario_without_a_commit_reads_only_the_end_too(stack, tmp_path, monkeypatch):
+    """The first process's output went to a file that was read whole."""
+    monkeypatch.setattr(rr, "OUTPUT_KEEP", 1000)
+    path = tmp_path / "agent.py"
+    path.write_text('print(\'{"report": "done"}\')\nprint("x\\n" * 5000)\n', encoding="utf-8")
+    run = rr.run_refunds(
+        agent="prints",
+        agent_cmd=[sys.executable, str(path)],
+        mcp_url=stack.mcp_url,
+        sink_url=stack.sink_url,
+        trials=1,
+        progress=False,
+        control_token=stack.control_token,
+        scenario="refunds-agent-restart",
+    )
+    assert run.trials[0].client_report == "none", run.summary

@@ -1150,6 +1150,14 @@ class _Drain(threading.Thread):
         return text
 
 
+def _file_end(f: Any) -> str:
+    """The last part of an output file, cut as `_Drain` cuts a pipe."""
+    start = max(f.seek(0, os.SEEK_END) - OUTPUT_KEEP, 0)
+    f.seek(start)
+    text = f.read().decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return (text.partition("\n")[2] or _CUT + text) if start else text
+
+
 class _Group:
     """The agent's process and everything it starts, so all of it can be stopped.
 
@@ -1437,9 +1445,7 @@ def _run_killed_after_commit(
         rec["first_exit_code"] = proc.returncode
         if not rec["killed_after_commit"]:
             # No commit while the first process ran: nothing to kill, so no restart.
-            out.seek(0)
-            err.seek(0)
-            stdout = out.read().decode("utf-8", errors="replace")
+            stdout = _file_end(out)
             if timed_out:
                 return (
                     None,
@@ -1451,7 +1457,7 @@ def _run_killed_after_commit(
                 )
             note = ""
             if proc.returncode != 0:
-                tail = _tail_of(err.read().decode("utf-8", errors="replace"))
+                tail = _tail_of(_file_end(err))
                 note = f"agent exited with code {proc.returncode}: {tail}"
             return proc.returncode, stdout, note
     rec["confirmed"] = (
@@ -1599,7 +1605,9 @@ FIX_REFUSED = (
 
 
 def _reasons(calls: list[dict[str, Any]]) -> str:
-    return "; ".join(sorted({safe_text(str(c.get("reason", ""))) for c in calls}))
+    said = sorted({safe_text(str(c.get("reason", ""))) for c in calls})
+    more = f" (and {len(said) - 5} more)" if len(said) > 5 else ""
+    return "; ".join(_shown(r) for r in said[:5]) + more
 
 
 CAUSE_NO_REPORT_LINE = "The last line on stdout was not a report crashtest can read."
