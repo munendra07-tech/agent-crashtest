@@ -588,6 +588,25 @@ def _check_report_path(option: str, name: str | None) -> None:
         raise rr.SetupError(f"{option} {name}: cannot write there ({exc})") from exc
 
 
+def _check_report_paths_differ(args: argparse.Namespace) -> None:
+    """Refuse two report options that name one file: one report would be lost (SetupError)."""
+    from crashtest import refund_run as rr
+
+    named: dict[str, str] = {}
+    for option, name in (
+        ("--output", args.output),
+        ("--junit-file", args.junit_file),
+        ("--markdown-file", args.markdown_file),
+    ):
+        # A device (NUL, /dev/null) takes any number of reports.
+        if not name or (Path(name).exists() and not Path(name).is_file()):
+            continue
+        real = os.path.normcase(os.path.realpath(name))
+        if other := named.get(real):
+            raise rr.SetupError(f"{other} and {option} name the same file: give each its own")
+        named[real] = option
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from crashtest import refund_run as rr
 
@@ -627,6 +646,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             ("--markdown-file", args.markdown_file),
         ):
             _check_report_path(option, name)
+        _check_report_paths_differ(args)
         lost_response = args.scenario == "refunds"
         if lost_response and client_timeout >= args.fault_delay:
             raise rr.SetupError(

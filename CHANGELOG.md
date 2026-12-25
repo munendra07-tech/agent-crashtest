@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: two report options naming one file lost a report silently.** `--output`, `--junit-file` and `--markdown-file` must now be different files
 - **Fix: impossible numbers were accepted and wasted a run.** `--client-timeout` 0 or less, `--amount-cents` outside 1 to 2147483647, `--fault-delay` outside 0 to 60 and `--agent-timeout` above 86400 s (which crashed, or on Windows stopped the agent at once) now exit 2 before anything starts
 - **Fix: agent output with thousands of nested brackets ended the whole run** with a `RecursionError` and no report
 - **Fix: a report line crashtest cannot read got the wrong explanation.** JSON over several lines, `"Done"` or a Python dict ran to WARN with "it probably gave up". The report now says the last line was not a report it can read, and what to print. No verdict changes

@@ -446,3 +446,20 @@ def test_an_impossible_number_is_refused_before_anything_starts(monkeypatch, cap
     scenario = "refunds-cut-before-request" if "--client-timeout" in flags else "refunds"
     assert cli.main(["run", scenario, "--agent", "naive", *flags]) == 2
     assert says in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("--output", "--junit-file"), ("--output", "--markdown-file"),
+     ("--junit-file", "--markdown-file")],
+)
+def test_two_reports_in_one_file_are_refused(tmp_path, monkeypatch, capsys, first, second):
+    def start(*args, **kwargs):
+        raise AssertionError("the stack was started")
+
+    monkeypatch.setattr(cli, "_start_stack", start)
+    monkeypatch.chdir(tmp_path)
+    argv = ["run", "refunds", "--agent", "naive", first, "r.txt", second, str(tmp_path / "r.txt")]
+    assert cli.main(argv) == 2
+    assert f"{first} and {second} name the same file" in capsys.readouterr().err
+    assert not (tmp_path / "r.txt").exists()
