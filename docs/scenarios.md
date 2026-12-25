@@ -62,7 +62,7 @@ What the agent sees: its connection is dropped (with the reference `mcp` client,
 
 **Limitations** (from the 008 write-up, and this scenario's own):
 - The proxy aborts both sides at once, so the server always learns of the cut. A silent drop (a connection left open) is not tested.
-- The proxy cuts the agent's first call that names the order. An agent that first calls the read-only `check_refund_status` for it has that call cut instead (the record then still shows a withheld call and an empty sink, and the refund call that follows goes through); the report does not say which tool was cut.
+- The proxy cuts the agent's first call that names the order, leaving out calls of the read-only `check_refund_status`: an agent that looks the refund up first still has its refund call cut. A lookup is told apart only when its whole message is in what the proxy has read when the order ID arrives; otherwise it is cut as before.
 - Where the cut falls inside the request (whether the HTTP headers had passed) depends on how the client's bytes arrive at the proxy and is not controlled; a cut partway through the body is not a separate case.
 - Experiment 008 measured this cut with the reference `mcp` client and server 2.3.0 on stateful SSE servers. This scenario runs against the default stateless JSON server; that it behaves the same there is checked by the regression tests, not by a run of record.
 - A cut while the tool is talking to the sink, or after the commit but before the tool returns, is not this scenario (008 did not run it either).

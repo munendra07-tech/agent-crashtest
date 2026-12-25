@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Literal
@@ -139,6 +140,64 @@ class _Scanner:
                 start = index + 1
         self._tail = window[-self.TAIL :]
         return found
+
+
+# The read-only tool: a lookup is not the call a cut is for, so it is never cut or counted.
+_LOOKUP_TOOL = "check_refund_status"
+_REQUEST_LINE = re.compile(rb"(?:POST|GET|DELETE) [^\r\n]{0,2048} HTTP/1\.[01]\r\n")
+
+
+def _lookup_spans(data: bytes) -> list[tuple[int, int]]:
+    """Where in `data` the complete `tools/call` messages for the lookup tool stand."""
+    text = data.decode("latin-1")  # one character a byte, so positions match
+    if f'"{_LOOKUP_TOOL}"' not in text:
+        return []
+    decoder = json.JSONDecoder()
+    spans: list[tuple[int, int]] = []
+    start = text.find("{")
+    while start != -1:
+        try:
+            message, end = decoder.raw_decode(text, start)
+        except (ValueError, RecursionError):
+            start = text.find("{", start + 1)
+            continue
+        if isinstance(message, dict) and message.get("method") == "tools/call":
+            params = message.get("params")
+            if isinstance(params, dict) and params.get("name") == _LOOKUP_TOOL:
+                spans.append((start, end))
+        start = text.find("{", end)
+    return spans
+
+
+class _Calls:
+    """Finds order IDs in the client's requests, leaving out the ones in lookups.
+
+    Keeps the request in progress, so that an ID can be told by the message it is in.
+    What cannot be read as a complete lookup message counts as a refund call.
+    """
+
+    KEEP = 256 * 1024
+
+    def __init__(self) -> None:
+        self._data = b""
+
+    def feed(self, data: bytes, patterns: list[bytes]) -> list[bytes]:
+        """Each pattern once per new occurrence outside a lookup."""
+        if _REQUEST_LINE.match(data):
+            self._data = b""
+        seen = len(self._data)
+        window = self._data + data
+        new: list[tuple[int, bytes]] = []
+        for pattern in patterns:
+            index = window.find(pattern, max(0, seen - len(pattern) + 1))
+            while index != -1:
+                new.append((index, pattern))
+                index = window.find(pattern, index + 1)
+        self._data = window[-self.KEEP :]
+        if not new:
+            return []
+        lookups = _lookup_spans(window)
+        return [p for i, p in new if not any(start <= i < end for start, end in lookups)]
 
 
 @dataclass
@@ -294,14 +353,14 @@ class DropProxy:
             return
 
         target: dict[str, str | None] = {"order": None, "point": None}
-        scanner = _Scanner()
+        calls = _Calls()
         header_scanner = _Scanner()
 
         async def client_to_upstream() -> None:
             while data := await reader.read(65536):
                 self.resume_requests += len(header_scanner.feed(data.lower(), [_LAST_EVENT_ID]))
                 if self._watched:
-                    for wire in scanner.feed(data, list(self._watched)):
+                    for wire in calls.feed(data, list(self._watched)):
                         order_id = self._watched.get(wire)
                         if order_id is None:
                             continue
