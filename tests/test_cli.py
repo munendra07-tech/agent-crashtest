@@ -450,8 +450,11 @@ def test_an_impossible_number_is_refused_before_anything_starts(monkeypatch, cap
 
 @pytest.mark.parametrize(
     ("first", "second"),
-    [("--output", "--junit-file"), ("--output", "--markdown-file"),
-     ("--junit-file", "--markdown-file")],
+    [
+        ("--output", "--junit-file"),
+        ("--output", "--markdown-file"),
+        ("--junit-file", "--markdown-file"),
+    ],
 )
 def test_two_reports_in_one_file_are_refused(tmp_path, monkeypatch, capsys, first, second):
     def start(*args, **kwargs):

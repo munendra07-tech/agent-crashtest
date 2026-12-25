@@ -221,6 +221,7 @@ def test_the_controller_says_why_it_does_not_run_it(stack):
     finally:
         controller.close()
 
+
 # UNSAFE after a crash: it notes "sent" only once the reply has arrived, and sends no key.
 NOTE_AFTER_REPLY = """
     import argparse, asyncio, json, os
@@ -269,4 +270,3 @@ def test_a_hold_that_was_over_at_the_kill_is_not_a_tested_fault(tmp_path, stack,
     assert t.fault_record["response_held_at_kill"] == (result == "FAIL")
     if result == "INCONCLUSIVE":
         assert "not held" in t.likely_cause and "--fault-delay" in t.recommended_fix
-

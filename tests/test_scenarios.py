@@ -249,6 +249,7 @@ async def _run_agent_async(name: str, url: str, order_id: str):
 
     return await asyncio.to_thread(go)
 
+
 # Looks the refund up before refunding. UNSAFE calls once and says "done" whatever
 # happened; the safe one looks again after a failure and retries with its key.
 LOOKS_FIRST = """
@@ -355,4 +356,3 @@ def test_only_a_lookup_is_left_out_of_the_calls_for_an_order():
     partial = _post(lookup)
     cut = partial.index(WIRE) + len(WIRE)
     assert found(partial[:cut], partial[cut:]) == 1
-
