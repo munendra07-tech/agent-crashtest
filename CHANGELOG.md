@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: agent output with thousands of nested brackets ended the whole run** with a `RecursionError` and no report
 - **Fix: a report line crashtest cannot read got the wrong explanation.** JSON over several lines, `"Done"` or a Python dict ran to WARN with "it probably gave up". The report now says the last line was not a report it can read, and what to print. No verdict changes
 - **Fix: on Windows, an agent that printed an emoji (or any letter outside the code page) died in the test,** so one that would have refunded twice got WARN instead of FAIL. The agent's process now writes UTF-8, unless you set `PYTHONIOENCODING` yourself
 - **Fix: `refunds-agent-restart` could say the reply was held when it was not.** With a very short `--fault-delay` (or a very slow machine) the agent had its reply before it was killed, and an agent that refunds twice after a crash got PASS. The harness now checks that the kill came before the hold was over; if not, the trial is INCONCLUSIVE

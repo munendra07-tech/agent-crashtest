@@ -103,3 +103,12 @@ def test_an_unreadable_report_keeps_what_the_sink_shows(stack, tmp_path):
     assert (run.result, t.refunds) == ("FAIL", 2), run.summary
     assert "without an idempotency key" in t.likely_cause
     assert t.likely_cause.endswith(rr.CAUSE_NO_REPORT_LINE)
+
+
+def test_deeply_nested_output_does_not_end_the_run(stack, tmp_path):
+    """It ended with a RecursionError, exit 2 and no report, hiding a double refund."""
+    run = _run(stack, tmp_path, after='print("[" * 100000)')
+    [t] = run.trials
+    assert (run.result, run.exit_code, t.refunds) == ("FAIL", 1, 2), run.summary
+    assert rr._agent_detail("[" * 100000) == ""
+    assert rr._client_report('{"report": "done"}\n' + "[" * 100000) == "done"

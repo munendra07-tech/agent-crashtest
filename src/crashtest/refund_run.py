@@ -400,7 +400,7 @@ def _client_report(stdout: str) -> str:
     for line in reversed(stdout.strip().splitlines()):
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: thousands of nested brackets
             continue
         if isinstance(obj, dict):
             report = obj.get("report")
@@ -422,7 +422,7 @@ def _agent_detail(stdout: str, limit: int = 300) -> str:
     for line in reversed(stdout.strip().splitlines()):
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: thousands of nested brackets
             continue
         if isinstance(obj, dict) and isinstance(obj.get("detail"), str):
             return " ".join(_safe_start(obj["detail"]).split())[:limit]
