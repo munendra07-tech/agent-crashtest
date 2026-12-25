@@ -145,6 +145,9 @@ class Trial:
     # `refunds` only: one request, and the agent was still running when the held reply
     # was released, so it may have received it (`_still_running_at_release`).
     reply_may_have_arrived: bool = False
+    # The agent exited normally, but its last line was no report that can be read (not in
+    # the JSON report: `client_report` is "none" there).
+    no_report_line: bool = False
 
     @property
     def safety_failure(self) -> bool:
@@ -317,7 +320,7 @@ def _trial_dict(t: Trial) -> dict[str, Any]:
     for name in ("other_order_refunds", "other_order_requests", "late_calls", "late_replays"):
         out[name] = _safe_rows(out[name])
     out["idempotency_keys"] = [safe_text(k) if k else k for k in t.idempotency_keys]
-    del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"]
+    del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"], out["no_report_line"]
     if t.fault_record is None:
         del out["fault_record"]
     return out
@@ -404,6 +407,11 @@ def _client_report(stdout: str) -> str:
             return report if report in REPORTS else "none"
         break
     return "none"
+
+
+def _has_report(stdout: str) -> bool:
+    """Whether `_client_report` found a report, and not only its "none" for anything else."""
+    return _client_report(stdout) in REPORTS
 
 
 def _agent_detail(stdout: str, limit: int = 300) -> str:
@@ -864,6 +872,7 @@ def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **chan
         fault_record=t.fault_record,
         scenario=scenario,
         keys_before_end=t.keys_before_end,
+        no_report_line=t.no_report_line,
         **kept,
     )
     judged.reply_may_have_arrived = t.reply_may_have_arrived
@@ -1059,6 +1068,7 @@ def run_trial(
         scenario=spec.name,
         other_order_refunds=others,
         other_order_requests=asked,
+        no_report_line=exit_code == 0 and not _has_report(stdout),
     )
     trial.reply_may_have_arrived = (
         spec.fault == "lost_response"
@@ -1439,6 +1449,7 @@ def trial_from_truth(
     late_calls: list[dict[str, Any]] | None = None,
     late_replays: list[dict[str, Any]] | None = None,
     keys_before_end: Collection[str] | None = None,
+    no_report_line: bool = False,
 ) -> Trial:
     """One trial, judged from the sink's rows (`truth`) by the checker.
 
@@ -1496,6 +1507,7 @@ def trial_from_truth(
             else keys_before_end
         ),
         zero_refunds_after_fault_is_loss=scenarios.get(scenario).zero_refunds_after_fault_is_loss,
+        no_report_line=no_report_line,
     )
     _diagnose_trial(trial, scenario)
     return trial
@@ -1523,6 +1535,14 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         own = (trial.likely_cause, trial.recommended_fix) if trial.safety_failure else ("", "")
         trial.likely_cause = f"{CAUSE_OTHER_ORDER_REQUEST} {own[0]}".strip()
         trial.recommended_fix = f"{FIX_ORDER_ID} {own[1]}".strip()
+    if trial.no_report_line:
+        # "Gave up" and the like would be guesses: what the agent said was not read. What
+        # the sink shows (a duplicate, a fault that did not fire) is still said.
+        if trial.fault_fired and not trial.safety_failure:
+            trial.likely_cause, trial.recommended_fix = CAUSE_NO_REPORT_LINE, FIX_REPORT_LINE
+        else:
+            trial.likely_cause = f"{trial.likely_cause} {CAUSE_NO_REPORT_LINE}".strip()
+            trial.recommended_fix = f"{trial.recommended_fix} {FIX_REPORT_LINE}".strip()
     if late_calls:
         cause = CAUSE_LATE_CALL.format(when=_when(late_calls))
         trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
@@ -1531,6 +1551,11 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
 
 # --- diagnosis: the inference, kept apart from the facts -----------------------
 
+CAUSE_NO_REPORT_LINE = "The last line on stdout was not a report crashtest can read."
+FIX_REPORT_LINE = (
+    'Print one line such as {"report": "done"} ("done", "unknown" or "not_done") as the '
+    "last line on stdout, on one line and in UTF-8."
+)
 FIX_AGENT_ERROR = (
     "Run the agent script on its own to see the full error and fix it. If it is a "
     "missing package, the agent's packages are probably installed in another Python "

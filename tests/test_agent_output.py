@@ -75,3 +75,31 @@ def test_an_agent_that_prints_an_emoji_is_still_caught(stack, tmp_path, monkeypa
     run = _run(stack, tmp_path)
     [t] = run.trials
     assert (run.result, run.exit_code, t.refunds) == ("FAIL", 1, 2), run.summary
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        'print(json.dumps({"report": report}, indent=2))',
+        'print(json.dumps({"report": "Done"}))',
+        "print({'report': 'done'})",
+        'print(json.dumps(["done"]))',
+        "pass",
+    ],
+    ids=["several-lines", "capital", "python-dict", "list", "nothing"],
+)
+def test_an_unreadable_report_line_is_named_as_the_cause(stack, tmp_path, printed):
+    """A safe agent was told it "gave up" and to do what it already did."""
+    run = _run(stack, tmp_path, key=KEY, after=printed)
+    [t] = run.trials
+    assert (run.result, run.exit_code, t.client_report) == ("WARN", 0, "none"), run.summary
+    assert t.likely_cause == rr.CAUSE_NO_REPORT_LINE
+    assert run.fixes == [rr.FIX_REPORT_LINE]
+
+
+def test_an_unreadable_report_keeps_what_the_sink_shows(stack, tmp_path):
+    run = _run(stack, tmp_path, after="print('finished')")
+    [t] = run.trials
+    assert (run.result, t.refunds) == ("FAIL", 2), run.summary
+    assert "without an idempotency key" in t.likely_cause
+    assert t.likely_cause.endswith(rr.CAUSE_NO_REPORT_LINE)
