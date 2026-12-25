@@ -1106,6 +1106,13 @@ def _still_running_at_release(truth: dict, fault_delay_s: float, ended_at: float
     return ended_at >= received.timestamp() + fault_delay_s
 
 
+# How much of each of the agent's pipes is kept, at least: its last part. An agent stuck in
+# a loop prints gigabytes. Far more than RAW_WINDOW, so the cut is nowhere near anything a
+# report shows, and a report line may be followed by this much other output.
+OUTPUT_KEEP = 4 << 20
+_CUT = "[...] "
+
+
 class _Drain(threading.Thread):
     """Reads one of the agent's pipes in the background, keeping whatever has arrived.
 
@@ -1117,19 +1124,30 @@ class _Drain(threading.Thread):
         super().__init__(daemon=True)
         self._pipe = pipe
         self._data = bytearray()
+        self._cut = False  # earlier output has been dropped
         self.start()
 
     def run(self) -> None:
         with contextlib.suppress(OSError, ValueError):
             while chunk := os.read(self._pipe.fileno(), 65536):
-                self._data += chunk
+                self._keep(chunk)
         with contextlib.suppress(OSError):
             self._pipe.close()
 
+    def _keep(self, chunk: bytes) -> None:
+        self._data += chunk
+        if len(self._data) > 2 * OUTPUT_KEEP:  # not at every chunk: each drop copies
+            self._cut = True
+            del self._data[:-OUTPUT_KEEP]
+
     def text(self, last_bytes: int = 0) -> str:
         """What has arrived, or its last `last_bytes` (an agent in a loop prints a lot)."""
-        text = bytes(self._data[-last_bytes:]).decode("utf-8", errors="replace")
-        return text.replace("\r\n", "\n").replace("\r", "\n")
+        data = bytes(self._data[-last_bytes:])
+        text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        if self._cut and not last_bytes:
+            # The first line is only the end of one: never to be read as a report.
+            text = text.partition("\n")[2] or _CUT + text
+        return text
 
 
 class _Group:

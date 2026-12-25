@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: all of the agent's output was kept in memory,** gigabytes for an agent that loops. The last 4 MB or more of each stream are kept; a report line followed by more than that is no longer read
 - **Fix: an agent file whose name is not valid UTF-8 lost the report** (exit 2 and empty report files after a finished run)
 - **Fix: the GitHub Action's summary could show an old PASS beside exit code 2,** read from the JUnit report an earlier step had left under the same name
 - **Fix: experiment 006 forgot money already spent when the API failed inside a trial,** took `--total-budget-usd 0` as not given, and had no limit at all with `--budget-usd nan`

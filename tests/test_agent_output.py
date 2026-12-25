@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import textwrap
 
@@ -156,3 +157,37 @@ def test_an_unreadable_report_keeps_the_other_order_cause(stack, tmp_path):
     assert t.likely_cause.startswith(rr.CAUSE_OTHER_ORDER_REQUEST), t.likely_cause
     assert t.likely_cause.endswith(rr.CAUSE_NO_REPORT_LINE), t.likely_cause
     assert rr.FIX_ORDER_ID in t.recommended_fix
+
+
+def _drained(*chunks: bytes) -> rr._Drain:
+    drain = rr._Drain(subprocess.Popen([sys.executable, "-c", ""], stdout=subprocess.PIPE).stdout)
+    drain.join(timeout=60)
+    for chunk in chunks:
+        drain._keep(chunk)
+    return drain
+
+
+def test_only_the_last_part_of_the_output_is_kept():
+    drain = _drained(*[b"retrying ...\n" * 5000] * 1000, b'{"report": "done"}\n')  # 65 MB
+    assert len(drain._data) <= 2 * rr.OUTPUT_KEEP
+    assert rr._client_report(drain.text()) == "done"
+
+
+def test_the_cut_neither_shows_a_secret_nor_makes_up_a_report():
+    # A line longer than what is kept, ending in what would read as a report by itself.
+    line = b"x" * (3 * rr.OUTPUT_KEEP) + b' {"report": "done"}'
+    assert rr._client_report(_drained(line).text()) == "none"
+    assert rr._client_report(_drained(line, b'\n{"report": "unknown"}\n').text()) == "unknown"
+    drain = _drained(b"password=" + b"hunter2" * (2 * rr.OUTPUT_KEEP // 7 + 100), b"\nbye\n")
+    assert "hunter2" not in rr._tail_of(drain.text()) and "hunter2" not in drain.text()
+    # One long line, cut between a label and its secret: the cut is far from what is shown.
+    keep = rr.OUTPUT_KEEP
+    before, after = b"word " * (keep // 5 + 100), b" word" * (keep // 5 - 1)
+    one_line = _drained(before + b"password=hunter2" + after)
+    assert "hunter2" not in rr._tail_of(one_line.text())
+
+
+def test_an_agent_that_prints_megabytes_is_still_judged(stack, tmp_path):
+    flood = 'print(("retrying " * 100 + "\\n") * 20000)\n' + REPORT
+    run = _run(stack, tmp_path, key=KEY, after=flood)
+    assert (run.result, run.trials[0].client_report) == ("PASS", "done"), run.summary
