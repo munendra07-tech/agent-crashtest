@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: a database holding tables of another user was accepted,** although README says it is refused. The check now lists every table and view, whether or not the connecting user has rights on it
 - **`--sink-url` naming this folder's sink as `localhost` or `[::1]` is now sent to the address in the stack file,** so another program on that port cannot get the request or the token
 - **Ctrl+C now prints one line and exits 130,** not a traceback of 50 lines. What was running is stopped as before
 - **Fix: a second `crashtest serve` in the same folder hid the first:** it replaced the stack file and removed it when it stopped. It now refuses to start while the first still answers, and `serve` removes only its own file

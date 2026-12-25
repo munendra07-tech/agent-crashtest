@@ -163,3 +163,25 @@ def test_run_refuses_a_shared_database_before_starting_anything(fresh_db, capsys
     assert code == 2
     err = capsys.readouterr().err
     assert "not dedicated to crashtest" in err and "invoices" in err
+
+
+@pytest.mark.parametrize(
+    "made",
+    ["TABLE customers (id INT)", "MATERIALIZED VIEW customers AS SELECT 1 AS id"],
+    ids=["table", "materialized-view"],
+)
+def test_another_users_table_is_seen(fresh_db, made):
+    """A user without rights on it did not see it, and the database was accepted."""
+    name = f"ct_user_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(fresh_db, autocommit=True) as admin:
+        admin.execute(f"CREATE {made}")
+        admin.execute(f"CREATE ROLE {name} LOGIN PASSWORD 'fake-pw'")
+        admin.execute(f"GRANT CREATE ON SCHEMA public TO {name}")
+    try:
+        limited = make_conninfo(fresh_db, user=name, password="fake-pw")
+        with pytest.raises(RuntimeError, match=r"not dedicated to crashtest.*customers"):
+            ls.check_dedicated_database(limited)
+    finally:
+        with psycopg.connect(fresh_db, autocommit=True) as admin:
+            admin.execute(f"REVOKE CREATE ON SCHEMA public FROM {name}")
+            admin.execute(f"DROP ROLE {name}")

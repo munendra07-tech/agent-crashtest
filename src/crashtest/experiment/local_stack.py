@@ -704,10 +704,15 @@ def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> 
         with psycopg.connect(database_url, connect_timeout=connect_timeout_s) as conn:
             row = conn.execute("SELECT current_schema()").fetchone()
             schema = row[0] if row else None
+            # pg_class, not information_schema.tables: that lists only what the connecting
+            # user has rights on, so another user's tables were not seen. Tables, views,
+            # materialized views and foreign tables.
             tables = conn.execute(
-                "SELECT table_schema, table_name FROM information_schema.tables "
-                "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') "
-                "AND table_schema NOT LIKE 'pg\\_%'"
+                "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+                "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                "AND n.nspname NOT LIKE 'pg\\_%'"
             ).fetchall()
             columns = {
                 r[0]
