@@ -277,6 +277,9 @@ LOOKS_FIRST = """
             try:
                 if (await call("check_refund_status", {{"order_id": a.order_id}}))["exists"]:
                     return "done"
+            except (Exception, BaseExceptionGroup):
+                continue  # a failed lookup is looked up again
+            try:
                 await call("issue_refund", refund)
                 return "done"
             except (Exception, BaseExceptionGroup):
