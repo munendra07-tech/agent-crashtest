@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: on Windows, an agent that printed an emoji (or any letter outside the code page) died in the test,** so one that would have refunded twice got WARN instead of FAIL. The agent's process now writes UTF-8, unless you set `PYTHONIOENCODING` yourself
 - **Fix: `refunds-agent-restart` could say the reply was held when it was not.** With a very short `--fault-delay` (or a very slow machine) the agent had its reply before it was killed, and an agent that refunds twice after a crash got PASS. The harness now checks that the kill came before the hold was over; if not, the trial is INCONCLUSIVE
 - **Fix: the cut scenarios passed an agent that loses refunds, if it looked the refund up first.** The proxy cut the first call naming the order, so it cut the lookup and let the refund through. Calls of `check_refund_status` are no longer cut or counted. **Such an agent may move from PASS to FAIL** (and in `refunds-cut-mid-stream`, from INCONCLUSIVE to a real result)
 - **Fix: the database password could be shown** (`--database-url`), on the start line and in errors: as `?password=` in the URL, or holding `@ / # ?`, a plain `%` or a space. The URL is now rebuilt from the parts PostgreSQL itself reads (host, port, user, database; a password as `***`), and nothing of it is shown when it cannot be read safely. A mistyped port now gives one plain line, not a traceback

@@ -78,7 +78,8 @@ def test_the_shown_url_keeps_what_helps():
 def test_the_agent_never_gets_the_database_url(monkeypatch):
     """An agent that could reach the sink's database could write refunds past it."""
     env = control_token.agent_env({"CRASHTEST_DATABASE_URL": "postgresql://x", "PATH": "p"})
-    assert {k: v for k, v in env.items() if k.upper() != "NO_PROXY"} == {"PATH": "p"}
+    added = ("NO_PROXY", "PYTHONIOENCODING")
+    assert {k: v for k, v in env.items() if k.upper() not in added} == {"PATH": "p"}
 
 
 def test_an_unreachable_database_is_named_without_its_password():
