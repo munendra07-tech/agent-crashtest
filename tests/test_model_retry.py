@@ -538,3 +538,46 @@ def test_a_trial_that_runs_out_of_calls_is_counted_and_has_no_report(sink_client
     assert trial.told_user == "hit_call_cap"
     assert mr.report_of(trial.told_user) == "none"  # it told the user nothing
     assert mr.summarise([trial])[0]["hit_call_cap"] == 1
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_money_spent_before_an_error_inside_a_trial_is_recorded(stack, tmp_path, error):
+    client = FakeClient([[("tool", "issue_refund", REFUND)]])
+
+    class Messages:
+        def create(self, **params):
+            if not client.turns:
+                raise error("529 overloaded")
+            return SimpleMessages(client).create(**params)
+
+    client.messages = Messages()
+    cells = [(HAIKU, "timeout", "absent")] * 3
+    if error is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            mr.run(client, stack.sink_url, cells, 1.0, ledger_dir=tmp_path)
+    else:
+        trials, stopped = mr.run(client, stack.sink_url, cells, 1.0, ledger_dir=tmp_path)
+        assert stopped == "error"
+        assert trials[0].cost_usd == pytest.approx(mr.cost_usd(HAIKU, FAKE_USAGE))
+    assert mr.ledger_spent(tmp_path) == pytest.approx(mr.cost_usd(HAIKU, FAKE_USAGE))
+
+
+@pytest.mark.parametrize(
+    ("flags", "says"),
+    [
+        (["--budget-usd", "1", "--total-budget-usd", "0"], "is spent"),
+        (["--budget-usd", "nan"], "--budget-usd must be"),
+        (["--budget-usd", "inf"], "--budget-usd must be"),
+        (["--budget-usd", "1", "--total-budget-usd", "nan"], "--total-budget-usd must be"),
+    ],
+    ids=["total-zero", "budget-nan", "budget-inf", "total-nan"],
+)
+def test_a_budget_of_zero_or_not_a_number_stops_the_run(monkeypatch, tmp_path, flags, says):
+    def no_client(*args, **kwargs):
+        raise AssertionError("got as far as the paid run")
+
+    monkeypatch.setattr(mr, "plan_cells", no_client)
+    argv = ["model_retry", *flags, "--pilot", "--owner-confirmed", "--out-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match=says):
+        mr.main()
