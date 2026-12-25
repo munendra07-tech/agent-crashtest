@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import uuid
+from collections import deque
 from contextlib import asynccontextmanager
 from importlib import resources
 from typing import Annotated, Literal
@@ -86,12 +87,24 @@ async def lifespan(app: FastAPI):
     await pool.open(wait=True)
     await _ensure_schema(pool)
     app.state.pool = pool
+    # Calls the MCP server refused before they got here, for the report. Kept in memory
+    # only: they changed nothing, and the database needs no table for them.
+    app.state.refused = deque(maxlen=MAX_REFUSALS_KEPT)
     # Marks the refunds this process commits (see sink/schema.sql, sink_instance).
     app.state.instance = uuid.uuid4().hex
     try:
         yield
     finally:
         await pool.close()
+
+
+MAX_REFUSALS_KEPT = 1000
+
+
+class RefusalRequest(BaseModel):
+    order_id: str = Field(max_length=1000)
+    reason: str = Field(max_length=300)
+    idempotency_key: str | None = Field(default=None, max_length=1000)
 
 
 app = FastAPI(title="agent-crashtest sink", lifespan=lifespan)
@@ -202,6 +215,13 @@ async def create_refund(
     )
 
 
+@app.post("/refusals")
+async def record_refusal(body: RefusalRequest) -> dict:
+    """A refund call the MCP server refused: no refund, but the report should show it."""
+    app.state.refused.append(body.model_dump())
+    return {"recorded": True}
+
+
 @app.get("/refunds")
 async def list_refunds(order_id: Annotated[str, Query(min_length=1)]) -> dict:
     """Ground truth for the checker: effects committed and requests received for one order."""
@@ -219,7 +239,12 @@ async def list_refunds(order_id: Annotated[str, Query(min_length=1)]) -> dict:
             (order_id,),
         )
         requests = await cur.fetchall()
-    return {"order_id": order_id, "refunds": refunds, "requests": requests}
+    refused = [
+        {"idempotency_key": r["idempotency_key"], "reason": r["reason"]}
+        for r in app.state.refused
+        if r["order_id"] == order_id
+    ]
+    return {"order_id": order_id, "refunds": refunds, "requests": requests, "refused": refused}
 
 
 def require_control_token(
@@ -290,4 +315,5 @@ async def reset() -> dict:
         await conn.execute("TRUNCATE refunds, request_log, faults RESTART IDENTITY")
         # Readers that saw rows before must be able to tell that they are gone.
         await conn.execute("UPDATE sink_meta SET data_generation = %s", (uuid.uuid4().hex,))
+    app.state.refused.clear()
     return {"reset": True}

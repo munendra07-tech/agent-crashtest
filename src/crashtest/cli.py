@@ -357,8 +357,10 @@ def cmd_verdict(args: argparse.Namespace) -> int:
     result = judge(
         r.json(), order_id=args.order_id, amount_cents=args.amount_cents, report=args.report
     )
+    refused = r.json().get("refused", [])
     if args.json:
-        print(json.dumps({k: v for k, v in result.items() if k != "payload_ok"}))
+        shown = {k: v for k, v in result.items() if k != "payload_ok"}
+        print(json.dumps({**shown, "refused_calls": len(refused)}))
     else:
         print(
             f"order {result['order_id']}: {result['refunds']} refund(s) committed, "
@@ -367,6 +369,8 @@ def cmd_verdict(args: argparse.Namespace) -> int:
             f"what the client said ({result['client_report']}) agrees with the sink: "
             f"{result['report_matches_sink']}"
         )
+        if refused:
+            print(f"{len(refused)} refund call(s) were refused by the MCP server: no refund")
     return 0 if result["verdict"] == "correct" else 1
 
 

@@ -152,6 +152,9 @@ class Trial:
     # The agent exited normally, but its last line was no report that can be read (not in
     # the JSON report: `client_report` is "none" there).
     no_report_line: bool = False
+    # Refund calls for the order that the MCP server refused (a key or an amount it cannot
+    # pass on): no request reached the sink and no refund was made. The verdict ignores them.
+    refused_calls: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def safety_failure(self) -> bool:
@@ -261,6 +264,7 @@ class RunReport:
             "unattributed_refunds": _safe_rows(self.unattributed_refunds),
             "unattributed_requests": _safe_rows(self.unattributed_requests),
             "late_calls": sum(len(x.late_calls) for x in t),
+            "refused_calls": sum(len(x.refused_calls) for x in t),
             "late_replays": sum(len(x.late_replays) for x in t),
             "reply_may_have_arrived": sum(x.reply_may_have_arrived for x in t),
             "sink_restarted": self.sink_restarted,
@@ -321,7 +325,13 @@ def _safe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _trial_dict(t: Trial) -> dict[str, Any]:
     out = asdict(t)
-    for name in ("other_order_refunds", "other_order_requests", "late_calls", "late_replays"):
+    for name in (
+        "other_order_refunds",
+        "other_order_requests",
+        "late_calls",
+        "late_replays",
+        "refused_calls",
+    ):
         out[name] = _safe_rows(out[name])
     out["idempotency_keys"] = [safe_text(k) if k else k for k in t.idempotency_keys]
     del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"], out["no_report_line"]
@@ -1512,6 +1522,7 @@ def trial_from_truth(
         ),
         zero_refunds_after_fault_is_loss=scenarios.get(scenario).zero_refunds_after_fault_is_loss,
         no_report_line=no_report_line,
+        refused_calls=list(truth.get("refused", [])),
     )
     _diagnose_trial(trial, scenario)
     return trial
@@ -1547,6 +1558,13 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         else:
             trial.likely_cause = f"{trial.likely_cause} {CAUSE_NO_REPORT_LINE}".strip()
             trial.recommended_fix = f"{trial.recommended_fix} {FIX_REPORT_LINE}".strip()
+    if trial.refused_calls and (trial.verdict != "correct" or not trial.fault_fired):
+        cause = CAUSE_REFUSED.format(reasons=_reasons(trial.refused_calls))
+        if not trial.requests and not trial.fault_fired:  # nothing else to explain
+            trial.likely_cause, trial.recommended_fix = cause, FIX_REFUSED
+        else:
+            trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
+            trial.recommended_fix = f"{trial.recommended_fix} {FIX_REFUSED}".strip()
     if late_calls:
         cause = CAUSE_LATE_CALL.format(when=_when(late_calls))
         trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
@@ -1554,6 +1572,17 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
 
 
 # --- diagnosis: the inference, kept apart from the facts -----------------------
+
+CAUSE_REFUSED = "The refund server refused a refund call, so it made no refund: {reasons}."
+FIX_REFUSED = (
+    "Send the order ID and amount as given, and a key of at most 200 plain ASCII characters "
+    "with no line break or outer space."
+)
+
+
+def _reasons(calls: list[dict[str, Any]]) -> str:
+    return "; ".join(sorted({safe_text(str(c.get("reason", ""))) for c in calls}))
+
 
 CAUSE_NO_REPORT_LINE = "The last line on stdout was not a report crashtest can read."
 FIX_REPORT_LINE = (
@@ -1993,6 +2022,33 @@ def _no_key_caveat(run: RunReport) -> str | None:
     return CAVEAT_NO_KEY_LOST_RESPONSE if run.spec.fault == "lost_response" else CAVEAT_NO_KEY_CUT
 
 
+CAVEAT_REFUSED = (
+    "Caveat: in trial(s) {trials} the refund server refused {count} refund call(s), which "
+    "made no refund: {reasons}. The verdict counts only what reached the sink."
+)
+CAVEAT_REFUSED_KEY = (
+    "A refused call used another idempotency key than the sink received: a retry that "
+    "changes its key can refund twice wherever the new key is accepted."
+)
+
+
+def _refused_caveat(run: RunReport) -> str | None:
+    """Refused calls, said beside any result: a PASS must not hide them."""
+    trials = [x for x in run.trials if x.refused_calls]
+    if not trials:
+        return None
+    calls = [c for x in trials for c in x.refused_calls]
+    text = CAVEAT_REFUSED.format(
+        trials=_list([x.number for x in trials]), count=len(calls), reasons=_reasons(calls)
+    )
+    changed = any(
+        x.idempotency_keys and c.get("idempotency_key") not in x.idempotency_keys
+        for x in trials
+        for c in x.refused_calls
+    )
+    return f"{text} {CAVEAT_REFUSED_KEY}" if changed else text
+
+
 CAUSE_FINAL_READ = (
     "The sink did not answer, or had been restarted or reset, when the harness read it "
     "again after the last trial."
@@ -2160,6 +2216,8 @@ def summarise(run: RunReport) -> RunReport:
                 f"; in trial(s) {_list(mismatched)} what the agent said contradicts the sink"
             )
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
+    if refused := _refused_caveat(run):
+        run.caveats.append(refused)
     if replayed := [x.number for x in t if x.late_replays]:
         run.caveats.append(NOTE_LATE_REPLAY.format(trials=_list(replayed)))
     waited = [x.number for x in t if x.reply_may_have_arrived]
@@ -2194,7 +2252,12 @@ def _what_the_sink_holds(trials: list[Trial]) -> str:
 
 def _errored_before_call(t: Trial) -> bool:
     """The agent exited with an error, and no request for the order reached the sink."""
-    return t.agent_exit_code not in (None, 0) and t.requests == 0 and not t.fault_fired
+    return (
+        t.agent_exit_code not in (None, 0)
+        and t.requests == 0
+        and not t.fault_fired
+        and not t.refused_calls
+    )
 
 
 def _last_line(note: str) -> str:

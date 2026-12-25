@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A refund call that the refund server refuses now says why, and shows in the report** (a key that is not plain ASCII, holds a line break or an outer space or is longer than 200 characters, or an impossible amount). The agent got an error without a reason and the report did not mention the call. **Verdicts are unchanged**: such a call made no refund; a caveat names it, and says when it used another key
 - **Security: `crashtest arm` and `controller` could send the stack's control token to another server** given with `--sink-url`. The token in `.crashtest-stack.json` now goes only to the sink that file names (`localhost`, `127.0.0.1` and `::1` on the same port count as one; `CRASHTEST_CONTROL_TOKEN`, if you set it, is still sent)
 - **Fix: two report options could name one file.** With `--junit-file` as one of them, a report was lost silently. `--output`, `--junit-file` and `--markdown-file` must now be different files
 - **Fix: impossible numbers were accepted and wasted a run.** `--client-timeout` 0 or less, `--amount-cents` outside 1 to 2147483647, `--fault-delay` outside 0 to 60 and `--agent-timeout` above 86400 s (which crashed, or on Windows stopped the agent at once) now exit 2 before anything starts
