@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: a second `crashtest serve` in the same folder hid the first:** it replaced the stack file and removed it when it stopped. It now refuses to start while the first still answers, and `serve` removes only its own file
 - **Fix: all of the agent's output was kept in memory,** gigabytes for an agent that loops. The last 4 MB or more of each stream are kept; a report line followed by more than that is no longer read
 - **Fix: an agent file whose name is not valid UTF-8 lost the report** (exit 2 and empty report files after a finished run)
 - **Fix: the GitHub Action's summary could show an old PASS beside exit code 2,** read from the JUnit report an earlier step had left under the same name

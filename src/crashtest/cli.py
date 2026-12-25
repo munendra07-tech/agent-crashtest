@@ -191,6 +191,38 @@ def _write_state(stack: Stack) -> None:
         )
 
 
+def _running_stack() -> str | None:
+    """The sink this folder's stack file names, if that stack is still serving.
+
+    It is asked with the file's own token: another program, or another stack, that has
+    since taken the port refuses it, and the file is then only left over.
+    """
+    try:
+        state = _read_state()
+        sink, token = str(state.get("sink_url") or "").rstrip("/"), state.get("control_token")
+        if not sink or not token:
+            return None
+        r = httpx.get(
+            f"{sink}/control/refunds",
+            headers=control_token.headers(token),
+            timeout=5.0,
+            trust_env=False,
+        )
+    except (StackFileError, httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+    return None if r.status_code in (401, 403, 404) else sink
+
+
+def _remove_own_state(stack: Stack) -> None:
+    """Remove the stack file on the way out, unless another `serve` has written it since."""
+    try:
+        state = _read_state()
+    except StackFileError:
+        return
+    if state.get("control_token") == stack.control_token:
+        STATE_FILE.unlink(missing_ok=True)
+
+
 def _idle() -> None:
     """One second of waiting while the stack serves (replaced in the tests)."""
     time.sleep(1)
@@ -205,6 +237,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
     )
 
     data_dir = Path(args.data_dir).resolve()
+    if sink := _running_stack():
+        # A second stack file would hide the first from `arm`, `verdict` and the others.
+        print(
+            f"crashtest: a stack started from this folder is still serving (sink {sink}). "
+            f"Stop it first, or start this one from another folder. (If there is none, "
+            f"delete {STATE_FILE.resolve()}.)",
+            file=sys.stderr,
+        )
+        return 2
     try:
         check_fixed_ports(args.sink_port, args.mcp_port)
     except RuntimeError as exc:
@@ -260,7 +301,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         except KeyboardInterrupt:
             print("\nStopping.", flush=True)
         finally:
-            STATE_FILE.unlink(missing_ok=True)
+            _remove_own_state(stack)
     return 0
 
 

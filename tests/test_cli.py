@@ -618,3 +618,36 @@ def test_an_agent_name_that_is_not_utf8_does_not_lose_the_report(tmp_path, monke
     assert cli.main(argv) == 0
     for written in reports.values():
         assert "caf\\udce9.py" in (tmp_path / written).read_text(encoding="utf-8"), written
+
+
+def test_a_second_serve_does_not_hide_the_first(stack, tmp_path, monkeypatch, capsys):
+    def start(*args, **kwargs):
+        raise AssertionError("a second stack was started")
+
+    monkeypatch.setattr("crashtest.experiment.local_stack.local_stack", start)
+    monkeypatch.chdir(tmp_path)
+    state = {"sink_url": stack.sink_url, "control_token": stack.control_token}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    assert cli.main(["serve", "--data-dir", str(tmp_path / "pg")]) == 2
+    assert "still serving" in capsys.readouterr().err
+    assert json.loads(cli.STATE_FILE.read_text(encoding="utf-8")) == state
+
+
+@pytest.mark.parametrize("left", ["nothing-listens", "another-token"])
+def test_a_stale_stack_file_does_not_block_a_start(stack, tmp_path, monkeypatch, left):
+    monkeypatch.chdir(tmp_path)
+    url = "http://127.0.0.1:9" if left == "nothing-listens" else stack.sink_url
+    state = {"sink_url": url, "control_token": "a-token-from-before"}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    assert cli._running_stack() is None
+
+
+def test_serve_leaves_a_stack_file_that_is_not_its_own(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    cli.STATE_FILE.write_text(json.dumps({"control_token": "theirs"}), encoding="utf-8")
+    cli._remove_own_state(SimpleNamespace(control_token="mine"))
+    assert cli.STATE_FILE.exists()
+    cli._remove_own_state(SimpleNamespace(control_token="theirs"))
+    assert not cli.STATE_FILE.exists()
