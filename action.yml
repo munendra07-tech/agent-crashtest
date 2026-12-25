@@ -102,6 +102,8 @@ runs:
         for s in $scenarios; do
           if [ "$s" = refunds ]; then junit="${GITHUB_WORKSPACE}/crashtest-junit.xml"
           else junit="${GITHUB_WORKSPACE}/crashtest-junit-${s}.xml"; fi
+          # An earlier step's report under the same name would be shown as this run's.
+          rm -f "$junit"
           set +e
           crashtest run "$s" --agent "$AGENT" --trials "$TRIALS"             --data-dir "${RUNNER_TEMP}/crashtest-pgdata"             --junit-file "$junit" --markdown-file "$GITHUB_STEP_SUMMARY"
           code=$?
