@@ -622,21 +622,63 @@ SINK_TABLES = frozenset({"refunds", "request_log", "faults", "sink_meta"})
 SINK_REFUNDS_COLUMNS = frozenset({"order_id", "amount_cents", "idempotency_key", "request_hash"})
 
 
-def redact_url(url: str) -> str:
-    """The URL with any password replaced by ***, for messages and logs."""
-    import re
-    from urllib.parse import urlsplit, urlunsplit
+# What may be shown of a database URL. Everything else in it (passwords, options) stays out.
+SHOWN_URL_PARTS = ("host", "hostaddr", "port", "user", "password", "dbname")
+UNSHOWN_URL = (
+    "(URL not shown: it cannot be read safely; check the port, and percent-encode any "
+    "@ / ? # % in the password)"
+)
 
-    if "://" in url:
-        parts = urlsplit(url)
-        if parts.password is not None:
-            host = parts.hostname or ""
-            if parts.port:
-                host = f"{host}:{parts.port}"
-            user = parts.username or ""
-            return urlunsplit(parts._replace(netloc=f"{user}:***@{host}"))
-        return url
-    return re.sub(r"(password\s*=\s*)(\S+)", r"\1***", url)  # key=value form
+
+def _url_parts(url: str) -> dict[str, str] | None:
+    """libpq's own reading of the URL (either form), or None when it cannot be trusted.
+
+    An unescaped "@", "/" or "?" in a password moves a piece of it into the host, the
+    port or another value, so then nothing of the URL may be shown.
+    """
+    from psycopg import Error
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        parts = {k: str(v) for k, v in conninfo_to_dict(url).items() if v is not None}
+    except (Error, ValueError):
+        return None
+    if any("@" in v for k, v in parts.items() if k != "password"):
+        return None
+    if not all(c in "0123456789," for c in parts.get("port", "")):
+        return None
+    return parts
+
+
+def redact_url(url: str) -> str:
+    """The URL for messages and logs, rebuilt from its parts, any password as ***.
+
+    The text the user gave is never repeated: only the host, port, user and database
+    name, as libpq reads them.
+    """
+    parts = _url_parts(url)
+    if parts is None:
+        return UNSHOWN_URL
+    if "://" not in url:  # the key=value form
+        shown = [(k, "***" if k == "password" else parts[k]) for k in SHOWN_URL_PARTS if k in parts]
+        return " ".join(f"{k}={v}" for k, v in shown)
+    user = parts.get("user", "") + (":***" if "password" in parts else "")
+    host = parts.get("host", parts.get("hostaddr", ""))
+    if ":" in host and "," not in host:
+        host = f"[{host}]"
+    port = f":{parts['port']}" if parts.get("port") else ""
+    where = f"{host}{port}/{parts.get('dbname', '')}"
+    return f"postgresql://{user}@{where}" if user else f"postgresql://{where}"
+
+
+def _driver_says(url: str, exc: Exception) -> str:
+    """The first line of the driver's error, unless it could repeat a secret."""
+    parts = _url_parts(url)
+    first = (str(exc).strip().splitlines() or [""])[0]
+    secrets = [v for k, v in (parts or {}).items() if "password" in k or "secret" in k]
+    if parts is None or any(v and v in first for v in secrets):
+        return type(exc).__name__
+    return f"{type(exc).__name__}: {first}"
 
 
 def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> None:
@@ -667,12 +709,11 @@ def check_dedicated_database(database_url: str, connect_timeout_s: int = 10) -> 
                     (schema,),
                 ).fetchall()
             }
-    except psycopg.Error as exc:
-        first = (str(exc).strip().splitlines() or [""])[0]
+    except (psycopg.Error, ValueError, OSError) as exc:
         raise RuntimeError(
-            f"cannot use {where}: {type(exc).__name__}: {first}. Check the host, port, "
+            f"cannot use {where}: {_driver_says(database_url, exc)}. Check the host, port, "
             "user, password and database name, and that the server accepts TCP connections"
-        ) from exc
+        ) from None  # the driver's own text may hold the password
     if schema is None:
         raise RuntimeError(f"{where} has no current schema (check its search_path)")
     others = sorted(f"{s}.{t}" for s, t in tables if not (s == schema and t in SINK_TABLES))

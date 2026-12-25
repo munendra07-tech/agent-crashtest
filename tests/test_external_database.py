@@ -9,7 +9,9 @@ stack (Docker Compose, no database URL) those tests are skipped.
 
 from __future__ import annotations
 
+import traceback
 import uuid
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -25,6 +27,52 @@ def test_a_password_never_appears_in_messages():
     )
     assert ls.redact_url("postgresql://127.0.0.1/c") == "postgresql://127.0.0.1/c"
     assert ls.redact_url("host=x password=s3cret dbname=c") == "host=x password=*** dbname=c"
+
+
+PW = "Hunter2SecretPw"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"postgresql://me:{PW}@127.0.0.1:1/c",
+        f"postgresql://127.0.0.1:1/c?user=me&password={PW}",
+        f"postgresql://127.0.0.1:1/c?user=me&sslpassword={PW}",
+        f"postgresql://127.0.0.1:1/c?user=me&PASSWORD={PW}",
+        f"postgresql://me:Hunter2#{PW}@127.0.0.1:1/c",
+        f"postgresql://me:Hunter2/{PW}@127.0.0.1:1/c",
+        f"postgresql://me:5432/{PW}@127.0.0.1:1/c",
+        f"postgresql://me:Hunter2?x={PW}@127.0.0.1:1/c",
+        f"postgresql://me:5432?application_name={PW}@127.0.0.1:1/c",
+        f"postgresql://me:Hunter2@{PW}@127.0.0.1:1/c",
+        f"postgresql://me:{PW}%zz@127.0.0.1:1/c",
+        f"postgresql://me:{PW}[@127.0.0.1:1/c",
+        f"postgresql://me:{PW}@127.0.0.1:abc/c",
+        f"postgresql://me:{PW}@h1:1,h2:abc/c",
+        f"host=127.0.0.1 port=1 password='two {PW}' dbname=c",
+        f"host=127.0.0.1 port=1 password=two\\ {PW} dbname=c",
+        f"host=127.0.0.1 port=1 password=two {PW} dbname=c",
+        f"host=127.0.0.1 port=1 password = {PW} dbname=c",
+        f"me:{PW}@127.0.0.1:1/c",
+    ],
+)
+def test_no_form_of_url_shows_the_password(url):
+    """On the start line and in the error: a plain message, never the password."""
+    shown = cli._postgres_line(Path("data"), url)
+    assert PW not in shown and "Hunter2" not in shown, shown
+    with pytest.raises(RuntimeError) as info:
+        ls.check_dedicated_database(url, connect_timeout_s=2)
+    message = "".join(traceback.format_exception(info.value))
+    assert PW not in message and "Hunter2" not in message, message
+
+
+def test_the_shown_url_keeps_what_helps():
+    assert ls.redact_url("postgresql://127.0.0.1:5/c?user=me&password=x") == (
+        "postgresql://me:***@127.0.0.1:5/c"
+    )
+    assert ls.redact_url("postgresql://me@[::1]:5/c") == "postgresql://me@[::1]:5/c"
+    assert ls.redact_url("postgresql://u:x@h1:1,h2:2/c") == "postgresql://u:***@h1,h2:1,2/c"
+    assert ls.redact_url("postgresql://u:x@127.0.0.1:abc/c") == ls.UNSHOWN_URL
 
 
 def test_the_agent_never_gets_the_database_url(monkeypatch):
