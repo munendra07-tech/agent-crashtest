@@ -75,6 +75,10 @@ EXIT_FAULT_NOT_CONFIRMED = 3  # the fault never fired, so the trial tested nothi
 DEFAULT_SETTLE_S = 10.0
 # A day. Far longer waits overflow the system's sleep.
 MAX_SETTLE_S = 86400
+# Longer waits overflow too (on Windows, about 50 days turns into no wait at all).
+MAX_AGENT_TIMEOUT_S = 86400
+# The largest amount the sink's database column holds.
+MAX_AMOUNT_CENTS = 2**31 - 1
 
 
 class SetupError(Exception):

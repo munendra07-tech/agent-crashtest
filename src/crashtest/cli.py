@@ -608,6 +608,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         ):
             if seconds is not None and not math.isfinite(seconds):
                 raise rr.SetupError(f"{option} must be a number of seconds, not {seconds}")
+        # Refused here, before anything starts, not after a run that could test nothing.
+        if not client_timeout > 0:
+            raise rr.SetupError("--client-timeout must be more than 0 seconds")
+        if args.agent_timeout > rr.MAX_AGENT_TIMEOUT_S:
+            raise rr.SetupError(f"--agent-timeout must be at most {rr.MAX_AGENT_TIMEOUT_S} seconds")
+        if not 0 <= args.fault_delay <= scenarios.MAX_FAULT_DELAY_S:
+            raise rr.SetupError(
+                f"--fault-delay must be from 0 to {scenarios.MAX_FAULT_DELAY_S} seconds"
+            )
+        if not 1 <= args.amount_cents <= rr.MAX_AMOUNT_CENTS:
+            raise rr.SetupError(f"--amount-cents must be from 1 to {rr.MAX_AMOUNT_CENTS}")
         if args.settle is not None and not 0 <= args.settle <= rr.MAX_SETTLE_S:
             raise rr.SetupError(f"--settle must be from 0 to {rr.MAX_SETTLE_S} seconds")
         for option, name in (

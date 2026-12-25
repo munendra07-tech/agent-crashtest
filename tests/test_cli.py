@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -420,3 +422,27 @@ def test_arm_shows_the_sinks_own_message_for_a_422(monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "times: Input should be at most 100" in err
     assert "cannot reach" not in err
+
+
+@pytest.mark.parametrize(
+    ("flags", "says"),
+    [
+        (["--client-timeout", "0"], "--client-timeout must be more than 0"),
+        (["--client-timeout", "-1"], "--client-timeout must be more than 0"),
+        (["--agent-timeout", "1e10"], "--agent-timeout must be at most 86400"),
+        (["--agent-timeout", "4294968"], "--agent-timeout must be at most 86400"),
+        (["--fault-delay", "61"], "--fault-delay must be from 0 to 60"),
+        (["--fault-delay", "-1"], "--fault-delay must be from 0 to 60"),
+        (["--amount-cents", "0"], "--amount-cents must be from 1 to 2147483647"),
+        (["--amount-cents", "-5"], "--amount-cents must be from 1 to 2147483647"),
+        (["--amount-cents", "99999999999"], "--amount-cents must be from 1 to 2147483647"),
+    ],
+)
+def test_an_impossible_number_is_refused_before_anything_starts(monkeypatch, capsys, flags, says):
+    def start(*args, **kwargs):
+        raise AssertionError("the stack was started")
+
+    monkeypatch.setattr(cli, "_start_stack", start)
+    scenario = "refunds-cut-before-request" if "--client-timeout" in flags else "refunds"
+    assert cli.main(["run", scenario, "--agent", "naive", *flags]) == 2
+    assert says in capsys.readouterr().err
