@@ -651,3 +651,24 @@ def test_serve_leaves_a_stack_file_that_is_not_its_own(tmp_path, monkeypatch):
     assert cli.STATE_FILE.exists()
     cli._remove_own_state(SimpleNamespace(control_token="theirs"))
     assert not cli.STATE_FILE.exists()
+
+
+def test_ctrl_c_prints_one_line_after_cleaning_up(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from crashtest import refund_run as rr
+
+    cleaned: list[bool] = []
+
+    def start(data_dir, cleanup, *args, **kwargs):
+        cleanup.callback(cleaned.append, True)
+        return SimpleNamespace(mcp_url="http://m", sink_url="http://s", control_token="t")
+
+    def interrupted(**kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_start_stack", start)
+    monkeypatch.setattr(rr, "run_refunds", interrupted)
+    assert cli.main(["run", "refunds", "--agent", "naive"]) == 130
+    assert cleaned == [True]
+    assert capsys.readouterr().err == "crashtest: stopped (Ctrl+C)\n"

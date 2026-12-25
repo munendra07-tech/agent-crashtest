@@ -1080,6 +1080,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except KeyboardInterrupt:  # everything has been cleaned up on the way here
+        print("crashtest: stopped (Ctrl+C)", file=sys.stderr)
+        return 130
     except httpx.HTTPError as exc:
         print(f"crashtest: cannot reach the sink: {exc}", file=sys.stderr)
         if isinstance(exc, httpx.ConnectError):
