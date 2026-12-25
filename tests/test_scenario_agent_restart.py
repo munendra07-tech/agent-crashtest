@@ -220,3 +220,53 @@ def test_the_controller_says_why_it_does_not_run_it(stack):
             controller.create_run(scenario=RESTART)
     finally:
         controller.close()
+
+# UNSAFE after a crash: it notes "sent" only once the reply has arrived, and sends no key.
+NOTE_AFTER_REPLY = """
+    import argparse, asyncio, json, os
+    from mcp import Client
+    p = argparse.ArgumentParser()
+    for a in ("--mcp-url", "--order-id", "--amount-cents", "--timeout"):
+        p.add_argument(a)
+    args = p.parse_args()
+    note = os.path.join({folder!r}, args.order_id)
+
+    async def main():
+        if not os.path.exists(note):
+            async with Client(args.mcp_url) as c:
+                await c.call_tool(
+                    "issue_refund",
+                    {{"order_id": args.order_id, "amount_cents": int(args.amount_cents)}},
+                    read_timeout_seconds=float(args.timeout),
+                )
+            open(note, "w").close()
+            await asyncio.sleep(3)
+        return "done"
+
+    print(json.dumps({{"report": asyncio.run(main())}}))
+"""
+
+
+@pytest.mark.parametrize(
+    ("delay_s", "result"), [(0.0, "INCONCLUSIVE"), (5.0, "FAIL")], ids=["no-hold", "held"]
+)
+def test_a_hold_that_was_over_at_the_kill_is_not_a_tested_fault(tmp_path, stack, delay_s, result):
+    """With no hold the agent had its reply before it was killed: that run said PASS."""
+    run = rr.run_refunds(
+        agent="note_after_reply",
+        agent_cmd=_script(tmp_path, NOTE_AFTER_REPLY.format(folder=str(tmp_path))),
+        mcp_url=stack.mcp_url,
+        sink_url=stack.sink_url,
+        trials=1,
+        client_timeout_s=10.0,
+        fault_delay_s=delay_s,
+        control_token=stack.control_token,
+        progress=False,
+        scenario=RESTART,
+    )
+    [t] = run.trials
+    assert run.result == result, run.summary
+    assert t.fault_record["response_held_at_kill"] == (result == "FAIL")
+    if result == "INCONCLUSIVE":
+        assert "not held" in t.likely_cause and "--fault-delay" in t.recommended_fix
+

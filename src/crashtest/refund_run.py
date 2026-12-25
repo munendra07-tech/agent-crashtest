@@ -1018,7 +1018,7 @@ def run_trial(
         ]
         if spec.restart_after_commit:
             exit_code, stdout, note = _run_killed_after_commit(
-                argv, agent_timeout_s, sink, order_id, faults
+                argv, agent_timeout_s, sink, order_id, faults, fault_delay_s
             )
         else:
             exit_code, stdout, note = _run_agent(argv, agent_timeout_s)
@@ -1318,6 +1318,7 @@ def _run_killed_after_commit(
     sink: httpx.Client,
     order_id: str,
     faults: scenarios.Faults,
+    fault_delay_s: float,
 ) -> tuple[int | None, str, str]:
     """refunds-agent-restart: kill the agent once its refund commits, then run it again.
 
@@ -1358,16 +1359,25 @@ def _run_killed_after_commit(
                     raise SetupError(
                         f"cannot start the agent ({' '.join(argv[:2])}): {exc}"
                     ) from exc
+            # When the sink was last asked and held no refund: it committed after that.
+            uncommitted_at = started
             while proc.poll() is None:
+                asked_at = time.monotonic()
                 t = _sink_truth(sink, order_id)
                 if t["refunds"]:
                     alive = proc.poll() is None
                     _kill_tree(proc)
+                    # The sink holds the reply for fault_delay_s from its commit. Dead
+                    # before that time was up, the agent cannot have had it. Both times
+                    # are this machine's, so a sink elsewhere with another clock is no
+                    # trouble.
+                    unreleased = time.monotonic() < uncommitted_at + fault_delay_s
                     rec.update(
                         killed_after_commit=alive,
                         refunds_at_kill=len(t["refunds"]),
                         requests_at_kill=len(t["requests"]),
-                        response_held_at_kill=any(q.get("fault_applied") for q in t["requests"]),
+                        response_held_at_kill=unreleased
+                        and any(q.get("fault_applied") for q in t["requests"]),
                         killed_after_s=round(time.monotonic() - started, 3),
                     )
                     break
@@ -1375,6 +1385,7 @@ def _run_killed_after_commit(
                     _kill_tree(proc)
                     timed_out = True
                     break
+                uncommitted_at = asked_at
                 time.sleep(scenarios.RESTART_POLL_S)
             proc.wait(timeout=30)
         except BaseException:  # Ctrl+C or a signal: do not leave the agent running
@@ -1809,6 +1820,10 @@ FIX_CALL_THE_TOOL_RESTART = (
     "is given, and keeps running until it has the result; run it by hand against "
     "`crashtest serve` to see what it does."
 )
+FIX_HOLD_LONGER = (
+    "The agent may have had the reply before its process was killed: run with a longer "
+    "--fault-delay (the default is 5 s)."
+)
 FIX_DEFINITE_ANSWER_RESTART = (
     "On a restart, retry with the idempotency key derived from the order, or look the "
     "refund up, so the caller gets a definite answer."
@@ -1850,7 +1865,7 @@ def diagnose_restart(t: Trial) -> tuple[str, str]:
                 f"held {rec.get('refunds_at_kill')} refund(s) and "
                 f"{rec.get('requests_at_kill')} request(s) for the order at the kill, and the "
                 f"response was {held}, so the trial did not test this scenario's fault.",
-                FIX_CALL_THE_TOOL_RESTART,
+                FIX_CALL_THE_TOOL_RESTART if held == "held" else FIX_HOLD_LONGER,
             )
         return (
             "The agent's first process ended before any refund for this order committed, so "
