@@ -145,11 +145,18 @@ def _sink_url(explicit: str | None, state_file: Path = STATE_FILE) -> str:
     return DOCKER_SINK_URL
 
 
+def _state_token(state: dict, sink_url: str | None) -> str | None:
+    """The stack file's token, only for the sink that file names."""
+    if sink_url and str(state.get("sink_url", "")).rstrip("/") != sink_url.rstrip("/"):
+        return None
+    return state.get("control_token") or None
+
+
 def _control_token(sink_url: str | None = None) -> str | None:
     """CRASHTEST_CONTROL_TOKEN (or a stack this process started), else the state file's."""
     if token := control_token.token_for(sink_url):
         return token
-    return _read_state().get("control_token") or None
+    return _state_token(_read_state(), sink_url)
 
 
 def _write_state(stack: Stack) -> None:
@@ -416,7 +423,7 @@ def cmd_controller(args: argparse.Namespace) -> int:
         return 2
     state = _read_state(state_file)
     sink = _sink_url(args.sink_url, state_file)
-    token = control_token.token_for(sink) or state.get("control_token")
+    token = control_token.token_for(sink) or _state_token(state, sink)
     try:
         controller = Controller(
             sink_url=sink,

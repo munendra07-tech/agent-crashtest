@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Security: `crashtest arm`, `verdict` and `controller` could send the stack's control token to another server** given with `--sink-url`. The token in `.crashtest-stack.json` now goes only to the sink that file names (`CRASHTEST_CONTROL_TOKEN`, if you set it, is still sent)
 - **Fix: two report options naming one file lost a report silently.** `--output`, `--junit-file` and `--markdown-file` must now be different files
 - **Fix: impossible numbers were accepted and wasted a run.** `--client-timeout` 0 or less, `--amount-cents` outside 1 to 2147483647, `--fault-delay` outside 0 to 60 and `--agent-timeout` above 86400 s (which crashed, or on Windows stopped the agent at once) now exit 2 before anything starts
 - **Fix: agent output with thousands of nested brackets ended the whole run** with a `RecursionError` and no report

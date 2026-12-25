@@ -463,3 +463,51 @@ def test_two_reports_in_one_file_are_refused(tmp_path, monkeypatch, capsys, firs
     assert cli.main(argv) == 2
     assert f"{first} and {second} name the same file" in capsys.readouterr().err
     assert not (tmp_path / "r.txt").exists()
+
+
+@pytest.mark.parametrize("command", ["arm", "verdict"])
+def test_the_stack_files_token_goes_only_to_its_own_sink(tmp_path, monkeypatch, command):
+    """`--sink-url OTHER` sent this stack's control token to OTHER."""
+    sent: list[tuple[str, str | None]] = []
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def answer(self):
+            sent.append((self.path, self.headers.get("Authorization")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"refunds": [], "requests": []}')
+
+        do_GET = do_PUT = answer
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(control_token.ENV, raising=False)
+    monkeypatch.delenv("CRASHTEST_SINK_URL", raising=False)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Other)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    other = f"http://127.0.0.1:{server.server_port}"
+    state = {"sink_url": "http://127.0.0.1:1", "control_token": "this-stacks-token"}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    try:
+        cli.main([command, "o1", "--sink-url", other])
+        assert sent and not any(auth for _, auth in sent), sent
+        # The sink the file does name still gets it.
+        state["sink_url"] = other
+        cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        sent.clear()
+        cli.main([command, "o1", "--sink-url", other + "/"])
+        if command == "arm":
+            assert sent[0][1] == "Bearer this-stacks-token"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_controller_takes_the_token_only_for_the_files_sink():
+    state = {"sink_url": "http://127.0.0.1:8100/", "control_token": "t"}
+    assert cli._state_token(state, "http://127.0.0.1:8100") == "t"
+    assert cli._state_token(state, "http://127.0.0.1:8101") is None
+    assert cli._state_token(state, "http://localhost:8100") is None
