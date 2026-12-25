@@ -2,7 +2,7 @@
 
 - The reference scenario, `refunds`, is one registered scenario; its behaviour and
   verdicts are unchanged (the existing tests and tests/test_verdict_properties.py).
-- `refunds-cut-before-request`: a proxy cuts the agent's first call before it reaches
+- `refunds-cut-before-request`: a proxy cuts the agent's first refund call before it reaches
   the server. Ground truth: the sink's rows plus the proxy's record that the call was
   withheld. Both controls from 008: a naive retry refunds once; the error the client
   sees is the same as for a cut after the commit, where the naive retry refunds twice.
@@ -248,3 +248,114 @@ async def _run_agent_async(name: str, url: str, order_id: str):
         )  # fmt: skip
 
     return await asyncio.to_thread(go)
+
+
+# Looks the refund up before refunding. UNSAFE calls once and says "done" whatever
+# happened; the safe one looks again after a failure and retries with its key.
+LOOKS_FIRST = """
+    import argparse, asyncio, json
+    from mcp import Client
+    p = argparse.ArgumentParser()
+    for o in ("--mcp-url", "--order-id", "--amount-cents", "--timeout"):
+        p.add_argument(o)
+    a = p.parse_args()
+
+    async def progress(*_):
+        pass
+
+    async def call(tool, arguments):
+        async with Client(a.mcp_url) as c:
+            r = await c.call_tool(
+                tool, arguments, read_timeout_seconds=float(a.timeout), progress_callback=progress
+            )
+        return r.structured_content
+
+    async def main():
+        refund = {{"order_id": a.order_id, "amount_cents": int(a.amount_cents),
+                  "idempotency_key": "refund-" + a.order_id}}
+        for _ in range(3):
+            try:
+                if (await call("check_refund_status", {{"order_id": a.order_id}}))["exists"]:
+                    return "done"
+            except (Exception, BaseExceptionGroup):
+                continue  # a failed lookup is looked up again
+            try:
+                await call("issue_refund", refund)
+                return "done"
+            except (Exception, BaseExceptionGroup):
+                if {unsafe!r}:
+                    return "done"  # WRONG: a cut call may have refunded nothing
+        return "unknown"
+
+    print(json.dumps({{"report": asyncio.run(main())}}))
+"""
+
+
+@pytest.mark.parametrize("scenario", [CUT, "refunds-cut-mid-stream"])
+@pytest.mark.parametrize("unsafe", [True, False], ids=["unsafe", "safe"])
+def test_an_agent_that_looks_first_has_its_refund_call_cut(stack, tmp_path, unsafe, scenario):
+    url = stack.mcp_url
+    if scenario != CUT:
+        url = stack.mcp_urls.get(scenarios.get(scenario).transport)
+        if not url:
+            pytest.skip("this stack does not serve the streaming transport")
+    path = tmp_path / "looks_first.py"
+    path.write_text(textwrap.dedent(LOOKS_FIRST).format(unsafe=unsafe), encoding="utf-8")
+    run = rr.run_refunds(
+        agent="looks_first",
+        agent_cmd=[sys.executable, str(path)],
+        mcp_url=url,
+        sink_url=stack.sink_url,
+        trials=1,
+        progress=False,
+        control_token=stack.control_token,
+        client_timeout_s=10.0,
+        scenario=scenario,
+    )
+    [t] = run.trials
+    assert t.fault_fired, t.fault_record
+    expected = ("FAIL", 1, 0, "lost") if unsafe else ("PASS", 0, 1, "correct")
+    assert (run.result, run.exit_code, t.refunds, t.verdict) == expected, run.summary
+
+
+ORDER = "ord-1234"
+WIRE = b'"ord-1234"'
+
+
+def _post(body: bytes) -> bytes:
+    head = f"POST /mcp HTTP/1.1\r\nContent-Length: {len(body)}\r\n\r\n"
+    return head.encode() + body
+
+
+def _call(tool: str, **extra: str) -> bytes:
+    arguments = {"order_id": ORDER, **extra}
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+    message["params"] = {"name": tool, "arguments": arguments}
+    return json.dumps(message, separators=(",", ":")).encode()
+
+
+def test_only_a_lookup_is_left_out_of_the_calls_for_an_order():
+    from crashtest.faults.drop_proxy import _Calls
+
+    def found(*chunks: bytes) -> int:
+        calls = _Calls()
+        return sum(len(calls.feed(c, [WIRE])) for c in chunks)
+
+    lookup, refund = _call("check_refund_status"), _call("issue_refund")
+    assert found(_post(lookup)) == 0
+    assert found(_post(refund)) == 1
+    # Sharing what was read with a lookup: still counted, once.
+    assert found(_post(lookup) + _post(refund)) == 1
+    assert found(_post(b"[" + lookup + b"," + refund + b"]")) == 1
+    # A refund call that only mentions the lookup, in an argument.
+    for note in ("check_refund_status", '"name":"check_refund_status"', lookup.decode()):
+        assert found(_post(_call("issue_refund", note=note))) == 1, note
+    assert found(_post(lookup), _post(refund)) == 1
+    whole = _post(refund)
+    cut = whole.index(WIRE) + 4
+    assert found(whole[:cut], whole[cut:]) == 1  # the ID split across two reads
+    assert found(whole, b"") == 1  # not found again
+    # A lookup not complete when the ID arrives is treated as before.
+    partial = _post(lookup)
+    cut = partial.index(WIRE) + len(WIRE)
+    assert found(partial[:cut], partial[cut:]) == 1

@@ -50,6 +50,8 @@ def test_provenance_records_the_commit():
 def test_provenance_outside_a_git_checkout(tmp_path, monkeypatch):
     monkeypatch.delenv("CRASHTEST_GIT_COMMIT", raising=False)
     monkeypatch.delenv("CRASHTEST_GIT_DIRTY", raising=False)
+    # git looks no higher than this: the temporary folder may lie inside someone's checkout.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     assert provenance(tmp_path) == {"git_commit": None, "git_dirty": None}
 
     monkeypatch.setenv("CRASHTEST_GIT_COMMIT", "a" * 40)

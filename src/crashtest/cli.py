@@ -145,11 +145,32 @@ def _sink_url(explicit: str | None, state_file: Path = STATE_FILE) -> str:
     return DOCKER_SINK_URL
 
 
+def _same_sink(first: str, second: str) -> bool:
+    """Whether two URLs name one sink: this machine's loopback names count as one host."""
+
+    def key(url: str) -> tuple[str, str, int | None, str]:
+        parsed = httpx.URL(url)  # the parser that will send the request
+        host = "loopback" if parsed.host in control_token.LOOPBACK else parsed.host
+        return parsed.scheme, host, parsed.port, parsed.path.rstrip("/")
+
+    try:
+        return key(first) == key(second)
+    except httpx.InvalidURL:
+        return False
+
+
+def _state_token(state: dict, sink_url: str | None) -> str | None:
+    """The stack file's token, only for the sink that file names."""
+    if sink_url and not _same_sink(str(state.get("sink_url", "")), sink_url):
+        return None
+    return state.get("control_token") or None
+
+
 def _control_token(sink_url: str | None = None) -> str | None:
     """CRASHTEST_CONTROL_TOKEN (or a stack this process started), else the state file's."""
     if token := control_token.token_for(sink_url):
         return token
-    return _read_state().get("control_token") or None
+    return _state_token(_read_state(), sink_url)
 
 
 def _write_state(stack: Stack) -> None:
@@ -416,7 +437,7 @@ def cmd_controller(args: argparse.Namespace) -> int:
         return 2
     state = _read_state(state_file)
     sink = _sink_url(args.sink_url, state_file)
-    token = control_token.token_for(sink) or state.get("control_token")
+    token = control_token.token_for(sink) or _state_token(state, sink)
     try:
         controller = Controller(
             sink_url=sink,
@@ -588,6 +609,25 @@ def _check_report_path(option: str, name: str | None) -> None:
         raise rr.SetupError(f"{option} {name}: cannot write there ({exc})") from exc
 
 
+def _check_report_paths_differ(args: argparse.Namespace) -> None:
+    """Refuse two report options that name one file, where a report can be lost (SetupError)."""
+    from crashtest import refund_run as rr
+
+    named: dict[str, str] = {}
+    for option, name in (
+        ("--output", args.output),
+        ("--junit-file", args.junit_file),
+        ("--markdown-file", args.markdown_file),
+    ):
+        # A device (NUL, /dev/null) takes any number of reports.
+        if not name or (Path(name).exists() and not Path(name).is_file()):
+            continue
+        real = os.path.normcase(os.path.realpath(name))
+        if other := named.get(real):
+            raise rr.SetupError(f"{other} and {option} name the same file: give each its own")
+        named[real] = option
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     from crashtest import refund_run as rr
 
@@ -608,6 +648,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         ):
             if seconds is not None and not math.isfinite(seconds):
                 raise rr.SetupError(f"{option} must be a number of seconds, not {seconds}")
+        # Refused here, before anything starts, not after a run that could test nothing.
+        if not client_timeout > 0:
+            raise rr.SetupError("--client-timeout must be more than 0 seconds")
+        if args.agent_timeout > rr.MAX_AGENT_TIMEOUT_S:
+            raise rr.SetupError(f"--agent-timeout must be at most {rr.MAX_AGENT_TIMEOUT_S} seconds")
+        if not 0 <= args.fault_delay <= scenarios.MAX_FAULT_DELAY_S:
+            raise rr.SetupError(
+                f"--fault-delay must be from 0 to {scenarios.MAX_FAULT_DELAY_S} seconds"
+            )
+        if not 1 <= args.amount_cents <= rr.MAX_AMOUNT_CENTS:
+            raise rr.SetupError(f"--amount-cents must be from 1 to {rr.MAX_AMOUNT_CENTS}")
         if args.settle is not None and not 0 <= args.settle <= rr.MAX_SETTLE_S:
             raise rr.SetupError(f"--settle must be from 0 to {rr.MAX_SETTLE_S} seconds")
         for option, name in (
@@ -616,6 +667,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             ("--markdown-file", args.markdown_file),
         ):
             _check_report_path(option, name)
+        _check_report_paths_differ(args)
         lost_response = args.scenario == "refunds"
         if lost_response and client_timeout >= args.fault_delay:
             raise rr.SetupError(

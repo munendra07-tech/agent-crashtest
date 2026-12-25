@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -420,3 +422,181 @@ def test_arm_shows_the_sinks_own_message_for_a_422(monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "times: Input should be at most 100" in err
     assert "cannot reach" not in err
+
+
+@pytest.mark.parametrize(
+    ("flags", "says"),
+    [
+        (["--client-timeout", "0"], "--client-timeout must be more than 0"),
+        (["--client-timeout", "-1"], "--client-timeout must be more than 0"),
+        (["--agent-timeout", "1e10"], "--agent-timeout must be at most 86400"),
+        (["--agent-timeout", "4294968"], "--agent-timeout must be at most 86400"),
+        (["--fault-delay", "61"], "--fault-delay must be from 0 to 60"),
+        (["--fault-delay", "-1"], "--fault-delay must be from 0 to 60"),
+        (["--amount-cents", "0"], "--amount-cents must be from 1 to 2147483647"),
+        (["--amount-cents", "-5"], "--amount-cents must be from 1 to 2147483647"),
+        (["--amount-cents", "99999999999"], "--amount-cents must be from 1 to 2147483647"),
+    ],
+)
+def test_an_impossible_number_is_refused_before_anything_starts(monkeypatch, capsys, flags, says):
+    def start(*args, **kwargs):
+        raise AssertionError("the stack was started")
+
+    monkeypatch.setattr(cli, "_start_stack", start)
+    scenario = "refunds-cut-before-request" if "--client-timeout" in flags else "refunds"
+    assert cli.main(["run", scenario, "--agent", "naive", *flags]) == 2
+    assert says in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("--output", "--junit-file"),
+        ("--output", "--markdown-file"),
+        ("--junit-file", "--markdown-file"),
+    ],
+)
+def test_two_reports_in_one_file_are_refused(tmp_path, monkeypatch, capsys, first, second):
+    def start(*args, **kwargs):
+        raise AssertionError("the stack was started")
+
+    monkeypatch.setattr(cli, "_start_stack", start)
+    monkeypatch.chdir(tmp_path)
+    argv = ["run", "refunds", "--agent", "naive", first, "r.txt", second, str(tmp_path / "r.txt")]
+    assert cli.main(argv) == 2
+    assert f"{first} and {second} name the same file" in capsys.readouterr().err
+    assert not (tmp_path / "r.txt").exists()
+
+
+@pytest.mark.parametrize("command", ["arm", "verdict"])
+def test_the_stack_files_token_goes_only_to_its_own_sink(tmp_path, monkeypatch, command):
+    """`--sink-url OTHER` sent this stack's control token to OTHER."""
+    sent: list[tuple[str, str | None]] = []
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def answer(self):
+            sent.append((self.path, self.headers.get("Authorization")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"refunds": [], "requests": []}')
+
+        do_GET = do_PUT = answer
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(control_token.ENV, raising=False)
+    monkeypatch.delenv("CRASHTEST_SINK_URL", raising=False)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Other)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    other = f"http://127.0.0.1:{server.server_port}"
+    state = {"sink_url": "http://127.0.0.1:1", "control_token": "this-stacks-token"}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    try:
+        cli.main([command, "o1", "--sink-url", other])
+        assert sent and not any(auth for _, auth in sent), sent
+        # The sink the file does name still gets it.
+        state["sink_url"] = other
+        cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        sent.clear()
+        cli.main([command, "o1", "--sink-url", other + "/"])
+        if command == "arm":
+            assert sent[0][1] == "Bearer this-stacks-token"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_controller_takes_the_token_only_for_the_files_sink():
+    state = {"sink_url": "http://127.0.0.1:8100/", "control_token": "t"}
+    assert cli._state_token(state, "http://127.0.0.1:8100") == "t"
+    assert cli._state_token(state, "http://127.0.0.1:8101") is None
+    assert cli._state_token(state, "http://localhost:8100") == "t"
+    assert cli._state_token(state, "http://[::1]:8100") == "t"
+    for other in (
+        "http://localhost:8101",
+        "http://example.com:8100",
+        "https://localhost:8100",
+        "http://127.0.0.1:8100@example.com:8100",
+        "http://127.0.0.1:x",
+    ):
+        assert cli._state_token(state, other) is None, other
+
+
+def test_arm_takes_localhost_for_the_files_127_0_0_1(tmp_path, monkeypatch):
+    sent: list[str | None] = []
+
+    class Sink(http.server.BaseHTTPRequestHandler):
+        def do_PUT(self):
+            sent.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(control_token.ENV, raising=False)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Sink)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_port
+    state = {"sink_url": f"http://127.0.0.1:{port}", "control_token": "this-stacks-token"}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    try:
+        cli.main(["arm", "o1", "--sink-url", f"http://localhost:{port}"])
+        assert sent == ["Bearer this-stacks-token"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("sink", "token"),
+    [("http://localhost:1", "this-stacks-token"), ("http://127.0.0.1:2", None)],
+    ids=["same-sink", "another-sink"],
+)
+def test_the_controller_command_keeps_the_token_to_its_sink(tmp_path, monkeypatch, sink, token):
+    from crashtest import controller
+
+    seen: dict = {}
+
+    def stop(**kwargs):
+        seen.update(kwargs)
+        raise controller.ControllerError("stop here")
+
+    monkeypatch.setattr(controller, "Controller", stop)
+    monkeypatch.delenv(control_token.ENV, raising=False)
+    path = tmp_path / "stack.json"
+    state = {"sink_url": "http://127.0.0.1:1", "control_token": "this-stacks-token"}
+    path.write_text(json.dumps(state), encoding="utf-8")
+    assert cli.main(["controller", "--stdio", "--stack-file", str(path), "--sink-url", sink]) == 2
+    assert seen["token"] == token
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "name"),
+    [
+        ("--fault-delay", "60", "fault_delay_s"),
+        ("--amount-cents", "2147483647", "amount_cents"),
+    ],
+)
+def test_the_largest_allowed_number_is_accepted(monkeypatch, flag, value, name):
+    from types import SimpleNamespace
+
+    from crashtest import refund_run as rr
+
+    seen: dict = {}
+
+    def fake_run(**kwargs):
+        seen.update(kwargs)
+        raise rr.SetupError("stop here")
+
+    stack = SimpleNamespace(mcp_url="http://m", sink_url="http://s", control_token="t")
+    monkeypatch.setattr(cli, "_start_stack", lambda *a, **k: stack)
+    monkeypatch.setattr(rr, "run_refunds", fake_run)
+    assert cli.main(["run", "refunds", "--agent", "naive", flag, value]) == rr.EXIT_ENVIRONMENT
+    assert seen[name] == int(value)

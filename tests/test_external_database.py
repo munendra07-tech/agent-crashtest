@@ -9,7 +9,9 @@ stack (Docker Compose, no database URL) those tests are skipped.
 
 from __future__ import annotations
 
+import traceback
 import uuid
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -27,10 +29,83 @@ def test_a_password_never_appears_in_messages():
     assert ls.redact_url("host=x password=s3cret dbname=c") == "host=x password=*** dbname=c"
 
 
+PW = "Hunter2SecretPw"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"postgresql://me:{PW}@127.0.0.1:1/c",
+        f"postgresql://127.0.0.1:1/c?user=me&password={PW}",
+        f"postgresql://127.0.0.1:1/c?user=me&sslpassword={PW}",
+        f"postgresql://127.0.0.1:1/c?user=me&PASSWORD={PW}",
+        f"postgresql://me:Hunter2#{PW}@127.0.0.1:1/c",
+        f"postgresql://me:Hunter2/{PW}@127.0.0.1:1/c",
+        f"postgresql://me:5432/{PW}@127.0.0.1:1/c",
+        f"postgresql://me:Hunter2?x={PW}@127.0.0.1:1/c",
+        f"postgresql://me:5432?application_name={PW}@127.0.0.1:1/c",
+        f"postgresql://me:Hunter2@{PW}@127.0.0.1:1/c",
+        f"postgresql://me:{PW}%zz@127.0.0.1:1/c",
+        f"postgresql://me:{PW}[@127.0.0.1:1/c",
+        f"postgresql://me:{PW}@127.0.0.1:abc/c",
+        f"postgresql://me:{PW}@h1:1,h2:abc/c",
+        f"host=127.0.0.1 port=1 password='two {PW}' dbname=c",
+        f"host=127.0.0.1 port=1 password=two\\ {PW} dbname=c",
+        f"host=127.0.0.1 port=1 password=two {PW} dbname=c",
+        f"host=127.0.0.1 port=1 password = {PW} dbname=c",
+        f"me:{PW}@127.0.0.1:1/c",
+    ],
+)
+def test_no_form_of_url_shows_the_password(url):
+    """On the start line and in the error: a plain message, never the password."""
+    shown = cli._postgres_line(Path("data"), url)
+    assert PW not in shown and "Hunter2" not in shown, shown
+    with pytest.raises(RuntimeError) as info:
+        ls.check_dedicated_database(url, connect_timeout_s=2)
+    message = "".join(traceback.format_exception(info.value))
+    assert PW not in message and "Hunter2" not in message, message
+
+
+def test_the_shown_url_keeps_what_helps():
+    assert ls.redact_url("postgresql://127.0.0.1:5/c?user=me&password=x") == (
+        "postgresql://me:***@127.0.0.1:5/c"
+    )
+    assert ls.redact_url("postgresql://me@[::1]:5/c") == "postgresql://me@[::1]:5/c"
+    assert ls.redact_url("postgresql://u:x@h1:1,h2:2/c") == "postgresql://u:***@h1,h2:1,2/c"
+    assert ls.redact_url("postgresql://u:x@127.0.0.1:abc/c") == ls.UNSHOWN_URL
+
+
+def test_a_password_equal_to_the_user_name_does_not_hide_the_reason():
+    """crashtest:crashtest@.../crashtest is the README's own example."""
+    url = "postgresql://crashtest:crashtest@127.0.0.1:5432/crashtest"
+    why = 'FATAL:  database "crashtest" does not exist'
+    assert why in ls._driver_says(url, psycopg.OperationalError(why))
+    url = "postgresql://me:Hunter2@127.0.0.1:5432/crashtest"
+    assert "Hunter2" not in ls._driver_says(url, psycopg.OperationalError('bad "Hunter2"'))
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("service=mydb", "service=mydb"),
+        ("postgresql://?service=mydb", "postgresql:///?service=mydb"),
+        (
+            "postgresql://me%40srv:Hunter2@127.0.0.1:5/c",
+            "postgresql://me@srv:***@127.0.0.1:5/c",
+        ),
+        ("postgresql://me%3AHunter2@127.0.0.1:5/c", ls.UNSHOWN_URL),
+    ],
+    ids=["service", "service-url", "azure-user", "user-and-password-in-one"],
+)
+def test_the_shown_url_for_less_usual_forms(url, shown):
+    assert ls.redact_url(url) == shown
+
+
 def test_the_agent_never_gets_the_database_url(monkeypatch):
     """An agent that could reach the sink's database could write refunds past it."""
     env = control_token.agent_env({"CRASHTEST_DATABASE_URL": "postgresql://x", "PATH": "p"})
-    assert {k: v for k, v in env.items() if k.upper() != "NO_PROXY"} == {"PATH": "p"}
+    added = ("NO_PROXY", "PYTHONIOENCODING")
+    assert {k: v for k, v in env.items() if k.upper() not in added} == {"PATH": "p"}
 
 
 def test_an_unreachable_database_is_named_without_its_password():

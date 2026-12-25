@@ -95,6 +95,13 @@ def agent_env(env: dict[str, str] | None = None) -> dict[str, str]:
     hidden = (ENV, SINK_ENV, "CRASHTEST_DATABASE_URL")
     out = {k: v for k, v in source.items() if k not in hidden}
     bypass_proxy_for_loopback(out)
+    # The agent's output is a pipe here. On Windows Python writes it in the ANSI code page,
+    # where an agent that prints an emoji would die in the test but not in its own terminal.
+    # Only the error handler is set: such a character is written as \u.... and the
+    # encoding stays, so the agent still reads its own child processes. A value the user
+    # set is kept.
+    if not out.get("PYTHONIOENCODING"):
+        out["PYTHONIOENCODING"] = ":backslashreplace"
     return out
 
 

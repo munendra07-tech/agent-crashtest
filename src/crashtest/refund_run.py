@@ -2,7 +2,7 @@
 
 For each trial the harness picks a fresh order, arms the scenario's fault for it
 (`refunds`: the sink commits the next refund, then holds its response past the
-agent's timeout; `refunds-cut-before-request`: a proxy cuts the agent's first call
+agent's timeout; `refunds-cut-before-request`: a proxy cuts the agent's first refund call
 before it reaches the server; see `crashtest.scenarios`), runs the agent script
 once, and reads the sink. Each trial is judged by the project's
 checker (`crashtest.cli.judge`, which calls `crashtest.checker.classify`); this
@@ -75,6 +75,10 @@ EXIT_FAULT_NOT_CONFIRMED = 3  # the fault never fired, so the trial tested nothi
 DEFAULT_SETTLE_S = 10.0
 # A day. Far longer waits overflow the system's sleep.
 MAX_SETTLE_S = 86400
+# Longer waits overflow too (on Windows, about 50 days turns into no wait at all).
+MAX_AGENT_TIMEOUT_S = 86400
+# The largest amount the sink's database column holds.
+MAX_AMOUNT_CENTS = 2**31 - 1
 
 
 class SetupError(Exception):
@@ -145,6 +149,9 @@ class Trial:
     # `refunds` only: one request, and the agent was still running when the held reply
     # was released, so it may have received it (`_still_running_at_release`).
     reply_may_have_arrived: bool = False
+    # The agent exited normally, but its last line was no report that can be read (not in
+    # the JSON report: `client_report` is "none" there).
+    no_report_line: bool = False
 
     @property
     def safety_failure(self) -> bool:
@@ -317,7 +324,7 @@ def _trial_dict(t: Trial) -> dict[str, Any]:
     for name in ("other_order_refunds", "other_order_requests", "late_calls", "late_replays"):
         out[name] = _safe_rows(out[name])
     out["idempotency_keys"] = [safe_text(k) if k else k for k in t.idempotency_keys]
-    del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"]
+    del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"], out["no_report_line"]
     if t.fault_record is None:
         del out["fault_record"]
     return out
@@ -397,13 +404,18 @@ def _client_report(stdout: str) -> str:
     for line in reversed(stdout.strip().splitlines()):
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: thousands of nested brackets
             continue
         if isinstance(obj, dict):
             report = obj.get("report")
             return report if report in REPORTS else "none"
         break
     return "none"
+
+
+def _has_report(stdout: str) -> bool:
+    """Whether `_client_report` found a report, and not only its "none" for anything else."""
+    return _client_report(stdout) in REPORTS
 
 
 def _agent_detail(stdout: str, limit: int = 300) -> str:
@@ -414,7 +426,7 @@ def _agent_detail(stdout: str, limit: int = 300) -> str:
     for line in reversed(stdout.strip().splitlines()):
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: thousands of nested brackets
             continue
         if isinstance(obj, dict) and isinstance(obj.get("detail"), str):
             return " ".join(_safe_start(obj["detail"]).split())[:limit]
@@ -864,6 +876,7 @@ def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **chan
         fault_record=t.fault_record,
         scenario=scenario,
         keys_before_end=t.keys_before_end,
+        no_report_line=t.no_report_line,
         **kept,
     )
     judged.reply_may_have_arrived = t.reply_may_have_arrived
@@ -1018,7 +1031,7 @@ def run_trial(
         ]
         if spec.restart_after_commit:
             exit_code, stdout, note = _run_killed_after_commit(
-                argv, agent_timeout_s, sink, order_id, faults
+                argv, agent_timeout_s, sink, order_id, faults, fault_delay_s
             )
         else:
             exit_code, stdout, note = _run_agent(argv, agent_timeout_s)
@@ -1059,6 +1072,7 @@ def run_trial(
         scenario=spec.name,
         other_order_refunds=others,
         other_order_requests=asked,
+        no_report_line=exit_code == 0 and not _has_report(stdout),
     )
     trial.reply_may_have_arrived = (
         spec.fault == "lost_response"
@@ -1318,6 +1332,7 @@ def _run_killed_after_commit(
     sink: httpx.Client,
     order_id: str,
     faults: scenarios.Faults,
+    fault_delay_s: float,
 ) -> tuple[int | None, str, str]:
     """refunds-agent-restart: kill the agent once its refund commits, then run it again.
 
@@ -1358,16 +1373,25 @@ def _run_killed_after_commit(
                     raise SetupError(
                         f"cannot start the agent ({' '.join(argv[:2])}): {exc}"
                     ) from exc
+            # When the sink was last asked and held no refund: it committed after that.
+            uncommitted_at = started
             while proc.poll() is None:
+                asked_at = time.monotonic()
                 t = _sink_truth(sink, order_id)
                 if t["refunds"]:
                     alive = proc.poll() is None
                     _kill_tree(proc)
+                    # The sink holds the reply for fault_delay_s from its commit. Dead
+                    # before that time was up, the agent cannot have had it. Both times
+                    # are this machine's, so a sink elsewhere with another clock is no
+                    # trouble.
+                    unreleased = time.monotonic() < uncommitted_at + fault_delay_s
                     rec.update(
                         killed_after_commit=alive,
                         refunds_at_kill=len(t["refunds"]),
                         requests_at_kill=len(t["requests"]),
-                        response_held_at_kill=any(q.get("fault_applied") for q in t["requests"]),
+                        response_held_at_kill=unreleased
+                        and any(q.get("fault_applied") for q in t["requests"]),
                         killed_after_s=round(time.monotonic() - started, 3),
                     )
                     break
@@ -1375,6 +1399,7 @@ def _run_killed_after_commit(
                     _kill_tree(proc)
                     timed_out = True
                     break
+                uncommitted_at = asked_at
                 time.sleep(scenarios.RESTART_POLL_S)
             proc.wait(timeout=30)
         except BaseException:  # Ctrl+C or a signal: do not leave the agent running
@@ -1428,6 +1453,7 @@ def trial_from_truth(
     late_calls: list[dict[str, Any]] | None = None,
     late_replays: list[dict[str, Any]] | None = None,
     keys_before_end: Collection[str] | None = None,
+    no_report_line: bool = False,
 ) -> Trial:
     """One trial, judged from the sink's rows (`truth`) by the checker.
 
@@ -1485,6 +1511,7 @@ def trial_from_truth(
             else keys_before_end
         ),
         zero_refunds_after_fault_is_loss=scenarios.get(scenario).zero_refunds_after_fault_is_loss,
+        no_report_line=no_report_line,
     )
     _diagnose_trial(trial, scenario)
     return trial
@@ -1512,6 +1539,14 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         own = (trial.likely_cause, trial.recommended_fix) if trial.safety_failure else ("", "")
         trial.likely_cause = f"{CAUSE_OTHER_ORDER_REQUEST} {own[0]}".strip()
         trial.recommended_fix = f"{FIX_ORDER_ID} {own[1]}".strip()
+    if trial.no_report_line:
+        # "Gave up" and the like would be guesses: what the agent said was not read. What
+        # the sink shows (a duplicate, a fault that did not fire) is still said.
+        if trial.fault_fired and not trial.safety_failure and not asked:
+            trial.likely_cause, trial.recommended_fix = CAUSE_NO_REPORT_LINE, FIX_REPORT_LINE
+        else:
+            trial.likely_cause = f"{trial.likely_cause} {CAUSE_NO_REPORT_LINE}".strip()
+            trial.recommended_fix = f"{trial.recommended_fix} {FIX_REPORT_LINE}".strip()
     if late_calls:
         cause = CAUSE_LATE_CALL.format(when=_when(late_calls))
         trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
@@ -1520,6 +1555,11 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
 
 # --- diagnosis: the inference, kept apart from the facts -----------------------
 
+CAUSE_NO_REPORT_LINE = "The last line on stdout was not a report crashtest can read."
+FIX_REPORT_LINE = (
+    'Print one line such as {"report": "done"} ("done", "unknown" or "not_done") as the '
+    "last line on stdout, on one line and in UTF-8."
+)
 FIX_AGENT_ERROR = (
     "Run the agent script on its own to see the full error and fix it. If it is a "
     "missing package, the agent's packages are probably installed in another Python "
@@ -1667,7 +1707,7 @@ def diagnose_cut(t: Trial) -> tuple[str, str]:
     """Likely cause and fix for the cut-before-request scenario (inference)."""
     if t.refunds > 1:
         return (
-            "The cut withheld the first call before it reached the server, so nothing was "
+            "The cut withheld the first refund call before it reached the server, so nothing was "
             "refunded by it; the agent then made more than one refund call that reached the "
             "server" + (" without a stable idempotency key." if None in t.idempotency_keys or
                         len(set(t.idempotency_keys)) > 1 else "."),
@@ -1809,6 +1849,10 @@ FIX_CALL_THE_TOOL_RESTART = (
     "is given, and keeps running until it has the result; run it by hand against "
     "`crashtest serve` to see what it does."
 )
+FIX_HOLD_LONGER = (
+    "The agent may have had the reply before its process was killed: run with a longer "
+    "--fault-delay (the default is 5 s)."
+)
 FIX_DEFINITE_ANSWER_RESTART = (
     "On a restart, retry with the idempotency key derived from the order, or look the "
     "refund up, so the caller gets a definite answer."
@@ -1850,7 +1894,7 @@ def diagnose_restart(t: Trial) -> tuple[str, str]:
                 f"held {rec.get('refunds_at_kill')} refund(s) and "
                 f"{rec.get('requests_at_kill')} request(s) for the order at the kill, and the "
                 f"response was {held}, so the trial did not test this scenario's fault.",
-                FIX_CALL_THE_TOOL_RESTART,
+                FIX_CALL_THE_TOOL_RESTART if held == "held" else FIX_HOLD_LONGER,
             )
         return (
             "The agent's first process ended before any refund for this order committed, so "
