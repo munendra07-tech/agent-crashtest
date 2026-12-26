@@ -168,7 +168,7 @@ def _drained(*chunks: bytes) -> rr._Drain:
 
 
 def test_only_the_last_part_of_the_output_is_kept():
-    chunks = [b"first\n", *[b"retrying ...\n" * 5000] * 1000]  # 65 MB
+    chunks = [b"cut\nfirst\n", *[b"retrying ...\n" * 5000] * 1000]  # 65 MB
     drain = _drained(*chunks, b'{"report": "done"}\n')
     assert len(drain._data) <= 2 * rr.OUTPUT_KEEP
     assert "first" not in drain.text()

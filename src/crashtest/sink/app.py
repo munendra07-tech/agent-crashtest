@@ -221,7 +221,13 @@ async def _changed_key(body: RefusalRequest) -> bool:
     Asked as the refusal arrives, so a request that comes later does not count.
     """
     key = body.idempotency_key
-    key = key.replace("\x00", "\\0") if key else None  # PostgreSQL takes no NUL
+    if any(
+        (r["order_id"], r["idempotency_key"], r["changed_key"]) == (body.order_id, key, False)
+        for r in app.state.refused
+    ):
+        return False  # the agent used this key before anything arrived: a restart repeats it
+    # HTTP drops the space around a header's value; PostgreSQL takes no NUL.
+    key = key.strip().replace("\x00", "\\0") if key else None
     try:
         async with app.state.pool.connection() as conn:
             cur = await conn.execute(

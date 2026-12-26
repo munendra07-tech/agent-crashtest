@@ -480,6 +480,16 @@ def _reset(s) -> tuple[dict, dict]:
         return before, rr._own_rows(sink)
 
 
+def test_a_reset_forgets_the_refused_calls(own_stack):
+    s = own_stack
+    params = {"order_id": "refused-reset"}
+    with httpx.Client(base_url=s.sink_url) as sink:
+        sink.post("/refusals", json={**params, "reason": "r"}).raise_for_status()
+        assert len(sink.get("/refunds", params=params).json()["refused"]) == 1
+        _reset(s)
+        assert sink.get("/refunds", params=params).json()["refused"] == []
+
+
 CONTROLLER_SCENARIOS = [n for n in scenarios.names() if scenarios.get(n).controller]
 
 
