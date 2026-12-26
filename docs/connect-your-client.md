@@ -51,7 +51,7 @@ docker compose up --build -d --wait
 
 Compose refuses to start without `CRASHTEST_CONTROL_TOKEN`: the sink requires it on `/control/*`. Keep it set in the shell where you run `crashtest arm` or `curl`.
 
-The sink listens on `http://localhost:8101`. The MCP server, stateless JSON over streamable HTTP, is at `http://localhost:8102/mcp`. Three more MCP servers with other session and response settings are on ports 8103 to 8105; see `docker-compose.yml`.
+The sink listens on `http://localhost:8101`. The MCP server, stateless JSON over streamable HTTP, is at `http://localhost:8102/mcp`. Four more MCP servers with other session and response settings are on ports 8103 to 8106; see `docker-compose.yml`.
 
 **Without Docker**, from Python, with the project installed (`pip install -e ".[dev]"`):
 

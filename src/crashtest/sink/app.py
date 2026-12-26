@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import uuid
+from collections import deque
 from contextlib import asynccontextmanager
 from importlib import resources
 from typing import Annotated, Literal
@@ -86,12 +87,24 @@ async def lifespan(app: FastAPI):
     await pool.open(wait=True)
     await _ensure_schema(pool)
     app.state.pool = pool
+    # Calls the MCP server refused before they got here, for the report. Kept in memory
+    # only: they changed nothing, and the database needs no table for them.
+    app.state.refused = deque(maxlen=MAX_REFUSALS_KEPT)
     # Marks the refunds this process commits (see sink/schema.sql, sink_instance).
     app.state.instance = uuid.uuid4().hex
     try:
         yield
     finally:
         await pool.close()
+
+
+MAX_REFUSALS_KEPT = 1000
+
+
+class RefusalRequest(BaseModel):
+    order_id: str = Field(max_length=1000)
+    reason: str = Field(max_length=300)
+    idempotency_key: str | None = Field(default=None, max_length=1000)
 
 
 app = FastAPI(title="agent-crashtest sink", lifespan=lifespan)
@@ -202,6 +215,40 @@ async def create_refund(
     )
 
 
+async def _changed_key(body: RefusalRequest) -> bool:
+    """Did the order already have a request, and none with the refused call's key?
+
+    Asked as the refusal arrives, so a request that comes later does not count.
+    """
+    key = body.idempotency_key
+    if any(
+        (r["order_id"], r["idempotency_key"], r["changed_key"]) == (body.order_id, key, False)
+        for r in app.state.refused
+    ):
+        return False  # the agent used this key before anything arrived: a restart repeats it
+    # HTTP drops the space around a header's value; PostgreSQL takes no NUL.
+    key = key.strip().replace("\x00", "\\0") if key else None
+    try:
+        async with app.state.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT count(*) AS seen, "
+                "count(*) FILTER (WHERE idempotency_key IS NOT DISTINCT FROM %s::text) AS same "
+                "FROM request_log WHERE order_id = %s",
+                (key, body.order_id),
+            )
+            row = await cur.fetchone()
+    except psycopg.Error:
+        return False  # not known: the call is still noted
+    return row["seen"] > 0 and row["same"] == 0
+
+
+@app.post("/refusals")
+async def record_refusal(body: RefusalRequest) -> dict:
+    """A refund call the MCP server refused: no refund, but the report should show it."""
+    app.state.refused.append({**body.model_dump(), "changed_key": await _changed_key(body)})
+    return {"recorded": True}
+
+
 @app.get("/refunds")
 async def list_refunds(order_id: Annotated[str, Query(min_length=1)]) -> dict:
     """Ground truth for the checker: effects committed and requests received for one order."""
@@ -219,7 +266,12 @@ async def list_refunds(order_id: Annotated[str, Query(min_length=1)]) -> dict:
             (order_id,),
         )
         requests = await cur.fetchall()
-    return {"order_id": order_id, "refunds": refunds, "requests": requests}
+    refused = [
+        {k: r[k] for k in ("idempotency_key", "reason", "changed_key")}
+        for r in app.state.refused
+        if r["order_id"] == order_id
+    ]
+    return {"order_id": order_id, "refunds": refunds, "requests": requests, "refused": refused}
 
 
 def require_control_token(
@@ -290,4 +342,5 @@ async def reset() -> dict:
         await conn.execute("TRUNCATE refunds, request_log, faults RESTART IDENTITY")
         # Readers that saw rows before must be able to tell that they are gone.
         await conn.execute("UPDATE sink_meta SET data_generation = %s", (uuid.uuid4().hex,))
+    app.state.refused.clear()
     return {"reset": True}

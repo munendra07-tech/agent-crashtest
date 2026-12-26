@@ -21,7 +21,7 @@ mypy
 pytest
 ```
 
-The full suite takes a few minutes, because many tests start their own PostgreSQL, sink and MCP server on free ports. Useful variants:
+The full suite takes over 20 minutes in one go on a Windows PC, because many tests start their own PostgreSQL, sink and MCP server on free ports. Useful variants:
 
 | Command | What it does |
 |---|---|
@@ -45,7 +45,7 @@ docker compose down -v
 |---|---|
 | Verdicts and results (PASS, WARN, FAIL, INCONCLUSIVE; exit codes 0 to 3) | `test_verdict_properties.py`, `test_checker.py`, `test_run_refunds.py` |
 | The CLI (`serve`, `arm`, `verdict`, `run`, `selftest`, `--version`, stale stack files) | `test_cli.py`, `test_run_refunds.py` |
-| Scenarios (`refunds`, `refunds-cut-before-request`, `refunds-cut-mid-stream`) | `test_scenarios.py`, `test_scenario_mid_stream.py`, `test_cut_points.py`, `test_drop_proxy_sink.py` |
+| Scenarios (`refunds`, `refunds-cut-before-request`, `refunds-cut-mid-stream`, `refunds-agent-restart`) | `test_scenarios.py`, `test_scenario_mid_stream.py`, `test_scenario_agent_restart.py`, `test_cut_points.py`, `test_drop_proxy_sink.py` |
 | The MCP server over stdio and HTTP, the control token, DNS-rebinding protection | `test_mcp_refund.py`, `test_connect_security.py` |
 | The test controller | `test_controller.py` |
 | The sink (the ground truth) | `test_sink.py` |
@@ -59,7 +59,7 @@ On every push and pull request (`.github/workflows/ci.yml`):
 - lint and type checks;
 - the full suite on Ubuntu, Windows and macOS;
 - the full suite against the Docker stack;
-- a clean (non-editable) install with both scenarios' selftests on all three systems;
+- a clean (non-editable) install with all four scenarios' selftests on all three systems;
 - the MCP Inspector's CLI against the server;
 - the framework examples;
 - the GitHub Action.

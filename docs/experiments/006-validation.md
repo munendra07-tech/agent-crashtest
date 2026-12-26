@@ -55,7 +55,7 @@ No trial fails any check. In the main run, 964 rows = 930 + 34, and no trial has
 ## 4. Who sent each refund
 
 - **The model.** Each of the 1,080 sink requests matches one `issue_refund` call in the trial's record, in every trial.
-- **Not the harness.** `_execute` posts once per tool-use block ([`model_retry.py:331`](../../src/crashtest/experiment/model_retry.py:331)), through an `httpx.Client` built without a retrying transport. httpx does not retry requests by default.
+- **Not the harness.** `_execute` posts once per tool-use block ([`_execute` in `model_retry.py`](../../src/crashtest/experiment/model_retry.py)), through an `httpx.Client` built without a retrying transport. httpx does not retry requests by default.
 - **Not the SDK.** `anthropic` 2.9.0 retries an API request up to `DEFAULT_MAX_RETRIES = 2` times on 408, 409, 429, 5xx and connection errors, inside `messages.create`, before a response returns. The harness runs tools only from the returned response. So an SDK retry can repeat a model call, and its cost, but not a refund.
 - **Not recorded: whether any SDK retry happened.** The runner keeps only the final request ID of each call. A retried call's tokens would be missing from the ledger, which is one reason to compare it with the Console.
 

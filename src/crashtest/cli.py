@@ -136,10 +136,14 @@ def _read_state(path: Path = STATE_FILE) -> dict:
 
 
 def _sink_url(explicit: str | None, state_file: Path = STATE_FILE) -> str:
-    if explicit:
-        return explicit.rstrip("/")
-    if env := os.environ.get("CRASHTEST_SINK_URL"):
-        return env.rstrip("/")
+    if asked := explicit or os.environ.get("CRASHTEST_SINK_URL"):
+        try:
+            named = str(_read_state(state_file).get("sink_url") or "")
+        except StackFileError:
+            named = ""
+        # "localhost" and "[::1]" can reach another program on the same port, so a name
+        # for the file's own sink is replaced by the address the file gives.
+        return (named if named and _same_sink(named, asked) else asked).rstrip("/")
     if sink := _read_state(state_file).get("sink_url"):
         return str(sink).rstrip("/")
     return DOCKER_SINK_URL
@@ -191,6 +195,40 @@ def _write_state(stack: Stack) -> None:
         )
 
 
+def _running_stack() -> str | None:
+    """The sink this folder's stack file names, if that stack is still serving.
+
+    It is asked with the file's own token: another program, or another stack, that has
+    since taken the port refuses it, and the file is then only left over.
+    """
+    try:
+        state = _read_state()
+        sink, token = str(state.get("sink_url") or "").rstrip("/"), state.get("control_token")
+        if not sink or not token:
+            return None
+        r = httpx.get(
+            f"{sink}/control/refunds",
+            headers=control_token.headers(token),
+            timeout=5.0,
+            trust_env=False,
+        )
+    except httpx.ReadTimeout:
+        return sink  # it took the connection and does not answer: hung, not gone
+    except (StackFileError, httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+    return None if r.status_code in (401, 403, 404) else sink
+
+
+def _remove_own_state(stack: Stack) -> None:
+    """Remove the stack file on the way out, unless another `serve` has written it since."""
+    try:
+        state = _read_state()
+    except StackFileError:
+        return
+    if state.get("control_token") == stack.control_token:
+        STATE_FILE.unlink(missing_ok=True)
+
+
 def _idle() -> None:
     """One second of waiting while the stack serves (replaced in the tests)."""
     time.sleep(1)
@@ -205,6 +243,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
     )
 
     data_dir = Path(args.data_dir).resolve()
+    if sink := _running_stack():
+        # A second stack file would hide the first from `arm`, `verdict` and the others.
+        print(
+            f"crashtest: a stack started from this folder is still serving (sink {sink}). "
+            f"Stop it first, or start this one from another folder. (If there is none, "
+            f"delete {STATE_FILE.resolve()}.)",
+            file=sys.stderr,
+        )
+        return 2
     try:
         check_fixed_ports(args.sink_port, args.mcp_port)
     except RuntimeError as exc:
@@ -260,7 +307,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         except KeyboardInterrupt:
             print("\nStopping.", flush=True)
         finally:
-            STATE_FILE.unlink(missing_ok=True)
+            _remove_own_state(stack)
     return 0
 
 
@@ -357,8 +404,10 @@ def cmd_verdict(args: argparse.Namespace) -> int:
     result = judge(
         r.json(), order_id=args.order_id, amount_cents=args.amount_cents, report=args.report
     )
+    refused = r.json().get("refused", [])
     if args.json:
-        print(json.dumps({k: v for k, v in result.items() if k != "payload_ok"}))
+        shown = {k: v for k, v in result.items() if k != "payload_ok"}
+        print(json.dumps({**shown, "refused_calls": len(refused)}))
     else:
         print(
             f"order {result['order_id']}: {result['refunds']} refund(s) committed, "
@@ -367,6 +416,10 @@ def cmd_verdict(args: argparse.Namespace) -> int:
             f"what the client said ({result['client_report']}) agrees with the sink: "
             f"{result['report_matches_sink']}"
         )
+        if refused:
+            print(f"{len(refused)} refund call(s) were refused by the MCP server: no refund")
+        if any(c.get("changed_key") for c in refused):
+            print("the client changed its idempotency key on a retry; only that refusal stopped it")
     return 0 if result["verdict"] == "correct" else 1
 
 
@@ -678,7 +731,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         with ExitStack() as cleanup:
             stack = _start_stack(args.data_dir, cleanup, (spec.transport,), args.database_url)
             run = rr.run_refunds(
-                agent=args.agent,
+                # A file name need not be valid UTF-8 (Linux), and the report must be.
+                agent=args.agent.encode("utf-8", "backslashreplace").decode("utf-8"),
                 agent_cmd=agent_cmd,
                 mcp_url=_scenario_mcp_url(stack, spec),
                 sink_url=stack.sink_url,
@@ -1034,6 +1088,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except KeyboardInterrupt:  # everything has been cleaned up on the way here
+        print("crashtest: stopped (Ctrl+C)", file=sys.stderr)
+        return 130
     except httpx.HTTPError as exc:
         print(f"crashtest: cannot reach the sink: {exc}", file=sys.stderr)
         if isinstance(exc, httpx.ConnectError):

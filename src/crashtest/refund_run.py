@@ -152,6 +152,14 @@ class Trial:
     # The agent exited normally, but its last line was no report that can be read (not in
     # the JSON report: `client_report` is "none" there).
     no_report_line: bool = False
+    # Refund calls for the order that the MCP server refused (a key or an amount it cannot
+    # pass on): no request reached the sink and no refund was made. The verdict ignores them.
+    refused_calls: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def changed_key_on_retry(self) -> bool:
+        """A call with another key was refused after the sink had received a request."""
+        return any(c.get("changed_key") for c in self.refused_calls)
 
     @property
     def safety_failure(self) -> bool:
@@ -261,6 +269,7 @@ class RunReport:
             "unattributed_refunds": _safe_rows(self.unattributed_refunds),
             "unattributed_requests": _safe_rows(self.unattributed_requests),
             "late_calls": sum(len(x.late_calls) for x in t),
+            "refused_calls": sum(len(x.refused_calls) for x in t),
             "late_replays": sum(len(x.late_replays) for x in t),
             "reply_may_have_arrived": sum(x.reply_may_have_arrived for x in t),
             "sink_restarted": self.sink_restarted,
@@ -321,7 +330,13 @@ def _safe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _trial_dict(t: Trial) -> dict[str, Any]:
     out = asdict(t)
-    for name in ("other_order_refunds", "other_order_requests", "late_calls", "late_replays"):
+    for name in (
+        "other_order_refunds",
+        "other_order_requests",
+        "late_calls",
+        "late_replays",
+        "refused_calls",
+    ):
         out[name] = _safe_rows(out[name])
     out["idempotency_keys"] = [safe_text(k) if k else k for k in t.idempotency_keys]
     del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"], out["no_report_line"]
@@ -866,7 +881,7 @@ def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **chan
     judged = trial_from_truth(
         t.number,
         order_id=t.order_id,
-        truth=truth,
+        truth={**truth, "refused": t.refused_calls},
         report=t.client_report,
         amount_cents=amount_cents,
         agent_exit_code=t.agent_exit_code,
@@ -1096,6 +1111,13 @@ def _still_running_at_release(truth: dict, fault_delay_s: float, ended_at: float
     return ended_at >= received.timestamp() + fault_delay_s
 
 
+# How much of each of the agent's pipes is kept, at least: its last part. An agent stuck in
+# a loop prints gigabytes. Far more than RAW_WINDOW, so the cut is nowhere near anything a
+# report shows, and a report line may be followed by this much other output.
+OUTPUT_KEEP = 4 << 20
+_CUT = "[...] "
+
+
 class _Drain(threading.Thread):
     """Reads one of the agent's pipes in the background, keeping whatever has arrived.
 
@@ -1107,19 +1129,38 @@ class _Drain(threading.Thread):
         super().__init__(daemon=True)
         self._pipe = pipe
         self._data = bytearray()
+        self._cut = False  # earlier output has been dropped
         self.start()
 
     def run(self) -> None:
         with contextlib.suppress(OSError, ValueError):
             while chunk := os.read(self._pipe.fileno(), 65536):
-                self._data += chunk
+                self._keep(chunk)
         with contextlib.suppress(OSError):
             self._pipe.close()
 
+    def _keep(self, chunk: bytes) -> None:
+        self._data += chunk
+        if len(self._data) > 2 * OUTPUT_KEEP:  # not at every chunk: each drop copies
+            self._cut = True
+            del self._data[:-OUTPUT_KEEP]
+
     def text(self, last_bytes: int = 0) -> str:
         """What has arrived, or its last `last_bytes` (an agent in a loop prints a lot)."""
-        text = bytes(self._data[-last_bytes:]).decode("utf-8", errors="replace")
-        return text.replace("\r\n", "\n").replace("\r", "\n")
+        data = bytes(self._data[-last_bytes:])
+        text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        if self._cut and not last_bytes:
+            # The first line is only the end of one: never to be read as a report.
+            text = text.partition("\n")[2] or _CUT + text
+        return text
+
+
+def _file_end(f: Any) -> str:
+    """The last part of an output file, cut as `_Drain` cuts a pipe."""
+    start = max(f.seek(0, os.SEEK_END) - OUTPUT_KEEP, 0)
+    f.seek(start)
+    text = f.read().decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return (text.partition("\n")[2] or _CUT + text) if start else text
 
 
 class _Group:
@@ -1409,9 +1450,7 @@ def _run_killed_after_commit(
         rec["first_exit_code"] = proc.returncode
         if not rec["killed_after_commit"]:
             # No commit while the first process ran: nothing to kill, so no restart.
-            out.seek(0)
-            err.seek(0)
-            stdout = out.read().decode("utf-8", errors="replace")
+            stdout = _file_end(out)
             if timed_out:
                 return (
                     None,
@@ -1423,7 +1462,7 @@ def _run_killed_after_commit(
                 )
             note = ""
             if proc.returncode != 0:
-                tail = _tail_of(err.read().decode("utf-8", errors="replace"))
+                tail = _tail_of(_file_end(err))
                 note = f"agent exited with code {proc.returncode}: {tail}"
             return proc.returncode, stdout, note
     rec["confirmed"] = (
@@ -1512,6 +1551,7 @@ def trial_from_truth(
         ),
         zero_refunds_after_fault_is_loss=scenarios.get(scenario).zero_refunds_after_fault_is_loss,
         no_report_line=no_report_line,
+        refused_calls=list(truth.get("refused", [])),
     )
     _diagnose_trial(trial, scenario)
     return trial
@@ -1547,6 +1587,16 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         else:
             trial.likely_cause = f"{trial.likely_cause} {CAUSE_NO_REPORT_LINE}".strip()
             trial.recommended_fix = f"{trial.recommended_fix} {FIX_REPORT_LINE}".strip()
+    if trial.refused_calls and (trial.verdict != "correct" or not trial.fault_fired):
+        cause = CAUSE_REFUSED.format(reasons=_reasons(trial.refused_calls))
+        if not trial.requests and not trial.fault_fired:  # nothing else to explain
+            trial.likely_cause, trial.recommended_fix = cause, FIX_REFUSED
+        else:
+            trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
+            trial.recommended_fix = f"{trial.recommended_fix} {FIX_REFUSED}".strip()
+    if trial.changed_key_on_retry and trial.verdict == "correct" and trial.fault_fired:
+        trial.likely_cause = f"{trial.likely_cause} {CAUSE_CHANGED_KEY}".strip()
+        trial.recommended_fix = f"{trial.recommended_fix} {FIX_CHANGED_KEY}".strip()
     if late_calls:
         cause = CAUSE_LATE_CALL.format(when=_when(late_calls))
         trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
@@ -1554,6 +1604,27 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
 
 
 # --- diagnosis: the inference, kept apart from the facts -----------------------
+
+CHANGED_KEY = (
+    "the agent changed its idempotency key on a retry: only the refund server's refusal of "
+    "that key stopped a second refund request"
+)
+CAUSE_CHANGED_KEY = f"In this trial {CHANGED_KEY}."
+FIX_CHANGED_KEY = (
+    "Keep one idempotency key for a refund on every retry, for example derived from the order ID."
+)
+CAUSE_REFUSED = "The refund server refused a refund call, so it made no refund: {reasons}."
+FIX_REFUSED = (
+    "Send the order ID and amount as given, and a key of at most 200 plain ASCII characters "
+    "with no line break or outer space."
+)
+
+
+def _reasons(calls: list[dict[str, Any]]) -> str:
+    said = sorted({safe_text(str(c.get("reason", ""))) for c in calls})
+    more = f" (and {len(said) - 5} more)" if len(said) > 5 else ""
+    return "; ".join(_shown(r) for r in said[:5]) + more
+
 
 CAUSE_NO_REPORT_LINE = "The last line on stdout was not a report crashtest can read."
 FIX_REPORT_LINE = (
@@ -1993,6 +2064,33 @@ def _no_key_caveat(run: RunReport) -> str | None:
     return CAVEAT_NO_KEY_LOST_RESPONSE if run.spec.fault == "lost_response" else CAVEAT_NO_KEY_CUT
 
 
+CAVEAT_REFUSED = (
+    "Caveat: in trial(s) {trials} the refund server refused {count} refund call(s), which "
+    "made no refund: {reasons}. The verdict counts only what reached the sink."
+)
+CAVEAT_REFUSED_KEY = (
+    "A refused call used another idempotency key than the sink received: a retry that "
+    "changes its key can refund twice wherever the new key is accepted."
+)
+
+
+def _refused_caveat(run: RunReport) -> str | None:
+    """Refused calls, said beside any result: a PASS must not hide them."""
+    trials = [x for x in run.trials if x.refused_calls]
+    if not trials:
+        return None
+    calls = [c for x in trials for c in x.refused_calls]
+    text = CAVEAT_REFUSED.format(
+        trials=_list([x.number for x in trials]), count=len(calls), reasons=_reasons(calls)
+    )
+    changed = any(
+        x.idempotency_keys and c.get("idempotency_key") not in x.idempotency_keys
+        for x in trials
+        for c in x.refused_calls
+    )
+    return f"{text} {CAVEAT_REFUSED_KEY}" if changed else text
+
+
 CAUSE_FINAL_READ = (
     "The sink did not answer, or had been restarted or reset, when the harness read it "
     "again after the last trial."
@@ -2140,7 +2238,7 @@ def summarise(run: RunReport) -> RunReport:
             run.summary = (
                 f"the fault did not fire in trial(s) {_list(unfired)}, so they tested nothing"
             )
-    elif all(x.verdict == "correct" for x in t):
+    elif all(x.verdict == "correct" and not x.changed_key_on_retry for x in t):
         run.result, run.exit_code = "PASS", EXIT_PASS
         run.summary = (
             f"{len(t)} of {len(t)} trials: one refund committed per order (sink), and the "
@@ -2150,16 +2248,25 @@ def summarise(run: RunReport) -> RunReport:
     else:
         run.result = "WARN"
         run.exit_code = EXIT_SAFETY if (mismatched and run.fail_on_report_mismatch) else EXIT_PASS
-        run.summary = (
-            f"{_what_the_sink_holds(t)}, but not every verdict is correct "
-            f"({_counts(Counter(x.verdict for x in t))}); the agent reported: "
-            f"{_counts(Counter(x.client_report for x in t))}"
-        )
+        reported = f"the agent reported: {_counts(Counter(x.client_report for x in t))}"
+        rekeyed = [x.number for x in t if x.changed_key_on_retry]
+        said = f"in trial(s) {_list(rekeyed)} {CHANGED_KEY}" if rekeyed else ""
+        if all(x.verdict == "correct" for x in t):
+            run.summary = f"{_what_the_sink_holds(t)}, but {said}; {reported}"
+        else:
+            run.summary = (
+                f"{_what_the_sink_holds(t)}, but not every verdict is correct "
+                f"({_counts(Counter(x.verdict for x in t))}); {reported}"
+            )
+            if said:
+                run.summary += f"; {said}"
         if mismatched:
             run.summary += (
                 f"; in trial(s) {_list(mismatched)} what the agent said contradicts the sink"
             )
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
+    if refused := _refused_caveat(run):
+        run.caveats.append(refused)
     if replayed := [x.number for x in t if x.late_replays]:
         run.caveats.append(NOTE_LATE_REPLAY.format(trials=_list(replayed)))
     waited = [x.number for x in t if x.reply_may_have_arrived]
@@ -2194,7 +2301,12 @@ def _what_the_sink_holds(trials: list[Trial]) -> str:
 
 def _errored_before_call(t: Trial) -> bool:
     """The agent exited with an error, and no request for the order reached the sink."""
-    return t.agent_exit_code not in (None, 0) and t.requests == 0 and not t.fault_fired
+    return (
+        t.agent_exit_code not in (None, 0)
+        and t.requests == 0
+        and not t.fault_fired
+        and not t.refused_calls
+    )
 
 
 def _last_line(note: str) -> str:
@@ -2465,6 +2577,7 @@ def timed_out_only(run: RunReport) -> list[int]:
     for x in t:
         if (
             x.verdict not in ("correct", "in_doubt_surfaced")
+            or x.changed_key_on_retry
             or (x.verdict == "in_doubt_surfaced") != (x.client_report == "unknown")
             or x.refunds != 1
             or not x.payload_ok
@@ -2802,7 +2915,9 @@ def format_junit(run: RunReport) -> str:
         or x.late_calls
         or (run.fail_on_report_mismatch and not x.report_matches_sink)
     ]
-    warned = [x for x in t if x not in failing and x.verdict != "correct"]
+    warned = [
+        x for x in t if x not in failing and (x.verdict != "correct" or x.changed_key_on_retry)
+    ]
     # No single trial's failure, so a case of its own: the run must not look green.
     doubt = bool(
         run.final_read_failed

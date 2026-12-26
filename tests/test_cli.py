@@ -521,6 +521,7 @@ def test_the_controller_takes_the_token_only_for_the_files_sink():
         "https://localhost:8100",
         "http://127.0.0.1:8100@example.com:8100",
         "http://127.0.0.1:x",
+        "http://localhost.evil.com:8100",
     ):
         assert cli._state_token(state, other) is None, other
 
@@ -600,3 +601,119 @@ def test_the_largest_allowed_number_is_accepted(monkeypatch, flag, value, name):
     monkeypatch.setattr(rr, "run_refunds", fake_run)
     assert cli.main(["run", "refunds", "--agent", "naive", flag, value]) == rr.EXIT_ENVIRONMENT
     assert seen[name] == int(value)
+
+
+def test_an_agent_name_that_is_not_utf8_does_not_lose_the_report(tmp_path, monkeypatch, stack):
+    """The run was a PASS, and then every report file came out empty, with exit 2."""
+    example = Path(__file__).resolve().parents[1] / "examples" / "stable_key_agent.py"
+    name = "caf\udce9.py"  # how Python names a file whose name holds the byte E9
+    try:
+        (tmp_path / name).write_bytes(example.read_bytes())
+    except (OSError, UnicodeError):
+        pytest.skip("this filesystem takes only valid names")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_start_stack", lambda *args, **kwargs: stack)
+    reports = {"--output": "r.txt", "--junit-file": "r.xml", "--markdown-file": "r.md"}
+    flags = [x for pair in reports.items() for x in pair]
+    argv = ["run", "refunds", "--agent", name, "--trials", "1", "--settle", "0", *flags]
+    assert cli.main(argv) == 0
+    for written in reports.values():
+        assert "caf\\udce9.py" in (tmp_path / written).read_text(encoding="utf-8"), written
+
+
+def test_a_second_serve_does_not_hide_the_first(stack, tmp_path, monkeypatch, capsys):
+    def start(*args, **kwargs):
+        raise AssertionError("a second stack was started")
+
+    monkeypatch.setattr("crashtest.experiment.local_stack.local_stack", start)
+    monkeypatch.chdir(tmp_path)
+    state = {"sink_url": stack.sink_url, "control_token": stack.control_token}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    assert cli.main(["serve", "--data-dir", str(tmp_path / "pg")]) == 2
+    assert "still serving" in capsys.readouterr().err
+    assert json.loads(cli.STATE_FILE.read_text(encoding="utf-8")) == state
+
+
+@pytest.mark.parametrize("left", ["nothing-listens", "another-token"])
+def test_a_stale_stack_file_does_not_block_a_start(stack, tmp_path, monkeypatch, left):
+    monkeypatch.chdir(tmp_path)
+    url = "http://127.0.0.1:9" if left == "nothing-listens" else stack.sink_url
+    state = {"sink_url": url, "control_token": "a-token-from-before"}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    assert cli._running_stack() is None
+
+
+def test_a_hung_sink_is_not_taken_for_gone(tmp_path, monkeypatch):
+    def hangs(*args, **kwargs):
+        raise httpx.ReadTimeout("no answer")
+
+    monkeypatch.chdir(tmp_path)
+    state = {"sink_url": "http://127.0.0.1:8100", "control_token": "t"}
+    cli.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(cli.httpx, "get", hangs)
+    assert cli._running_stack() == "http://127.0.0.1:8100"
+
+
+def test_serve_on_its_way_out_leaves_the_file_of_a_later_one(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    mine = SimpleNamespace(
+        mcp_url="http://m", mcp_urls={}, sink_url="http://s", control_token="mine"
+    )
+    theirs = json.dumps({"control_token": "theirs"})
+
+    def another_serve_writes_then_stop():
+        cli.STATE_FILE.write_text(theirs, encoding="utf-8")
+        raise KeyboardInterrupt
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "crashtest.experiment.local_stack.local_stack", lambda *a, **k: nullcontext(mine)
+    )
+    monkeypatch.setattr(cli, "_idle", another_serve_writes_then_stop)
+    assert cli.main(["serve", "--data-dir", str(tmp_path / "pg")]) == 0
+    assert cli.STATE_FILE.read_text(encoding="utf-8") == theirs
+
+
+def test_serve_leaves_a_stack_file_that_is_not_its_own(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    cli.STATE_FILE.write_text(json.dumps({"control_token": "theirs"}), encoding="utf-8")
+    cli._remove_own_state(SimpleNamespace(control_token="mine"))
+    assert cli.STATE_FILE.exists()
+    cli._remove_own_state(SimpleNamespace(control_token="theirs"))
+    assert not cli.STATE_FILE.exists()
+
+
+def test_ctrl_c_prints_one_line_after_cleaning_up(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from crashtest import refund_run as rr
+
+    cleaned: list[bool] = []
+
+    def start(data_dir, cleanup, *args, **kwargs):
+        cleanup.callback(cleaned.append, True)
+        return SimpleNamespace(mcp_url="http://m", sink_url="http://s", control_token="t")
+
+    def interrupted(**kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_start_stack", start)
+    monkeypatch.setattr(rr, "run_refunds", interrupted)
+    assert cli.main(["run", "refunds", "--agent", "naive"]) == 130
+    assert cleaned == [True]
+    assert capsys.readouterr().err == "crashtest: stopped (Ctrl+C)\n"
+
+
+@pytest.mark.parametrize("asked", ["http://localhost:8100", "http://[::1]:8100/"])
+def test_another_name_for_the_files_sink_is_sent_to_the_files_address(tmp_path, monkeypatch, asked):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CRASHTEST_SINK_URL", raising=False)
+    cli.STATE_FILE.write_text(json.dumps({"sink_url": "http://127.0.0.1:8100"}), encoding="utf-8")
+    assert cli._sink_url(asked) == "http://127.0.0.1:8100"
+    monkeypatch.setenv("CRASHTEST_SINK_URL", asked)
+    assert cli._sink_url(None) == "http://127.0.0.1:8100"
+    assert cli._sink_url("http://localhost:8101") == "http://localhost:8101"

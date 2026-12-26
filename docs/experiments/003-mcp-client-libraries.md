@@ -2,7 +2,7 @@
 
 Run on 16 November 2026. Raw data: [`results/single_call/20261116T165233Z.json`](../../results/single_call/20261116T165233Z.json) (main run) and [`20261116T171353Z.json`](../../results/single_call/20261116T171353Z.json) (CrewAI with default settings).
 
-**Not public.** This names a defect in another project. Under this repository's own rule, the reproduction goes to CrewAI's maintainers before anything is published.
+**About the defect named here.** It is in another project. The behaviour is reported publicly as crewAI [#8932](https://github.com/crewAIInc/crewAI/issues/8932).
 
 **Note added 20 November 2026 (after experiment [007](007-mcp-resume.md)).** The transport factor was real for one client only. A probe ran each subject script once against each of the four servers through a recording proxy, on Windows, with the versions every 003 results file records. The reference client (`mcp` 2.3.0, `Client(url)`) and agent-framework 1.26.0 (which uses `mcp` 2.3.0) both sent `server/discover` and spoke protocol 2026-07-28 to every server. Their responses were JSON bodies with no `mcp-session-id`, whatever the server's settings (agent-framework's own `subscriptions/listen` call got one SSE response). So for those two clients, `stateless_json` and `stateful_sse` were the same transport. CrewAI 1.15.41 (`mcp` 1.30.0) used the `initialize` handshake at 2025-11-25 and got a session and SSE responses from the stateful servers, so its two transports did differ. No verdict changes, and the results files are unchanged. The CrewAI finding stands on both of its transports; for the other two clients, "both transports gave the same counts" means the same transport twice.
 
@@ -124,7 +124,7 @@ The retry makes no distinction between read-only operations and tool calls with 
 - **Two of four transports**, and no stdio.
 - **Small counts.** 20 trials per cell and 3 with defaults; every trial in a cell agreed, which is a repeatability check, not a rate.
 - **One version of each library, one run, one machine.**
-- **Whether this is already reported upstream** was not checked.
+- **Upstream.** Not checked at the time of the run; it was checked later: the behaviour is reported as crewAI #8932.
 
 ## Reproduce
 

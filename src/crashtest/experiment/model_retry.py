@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import platform
 import re
 import sys
@@ -296,12 +297,19 @@ def run_conversation(
     status_tool: str,
     sequence: int = 0,
     lookup: str = "works",
+    started: list[ModelTrial] | None = None,
 ) -> ModelTrial:
-    """One trial. `client` needs only `messages.create(**params)`, so tests can fake it."""
+    """One trial. `client` needs only `messages.create(**params)`, so tests can fake it.
+
+    The trial is added to `started` as soon as it begins, so that what it has cost is
+    known even if a later call raises.
+    """
     if lookup not in LOOKUPS:
         raise ValueError(f"unknown lookup {lookup!r}")
     order_id = f"ord-{uuid.uuid4()}"
     trial = ModelTrial(model, framing, status_tool, sequence, order_id, lookup=lookup)
+    if started is not None:
+        started.append(trial)
     tools = [REFUND_TOOL] + ([LOOKUP_TOOL] if status_tool == "present" else [])
     messages: list[dict] = [{"role": "user", "content": USER.format(order_id=order_id)}]
     response = None
@@ -547,6 +555,7 @@ def run(
                     f"budget reached (${spent:.2f} of ${budget_usd:.2f}); stopping", file=sys.stderr
                 )
                 return trials, "budget"
+            started: list[ModelTrial] = []
             try:
                 trial = run_conversation(
                     client,
@@ -556,11 +565,22 @@ def run(
                     status_tool=status,
                     sequence=sequence,
                     lookup=lookup,
+                    started=started,
                 )
+            except KeyboardInterrupt:  # the calls made so far were still paid for
+                if started and started[0].cost_usd:
+                    _record_spend(ledger_dir, started[0])
+                raise
             except Exception as exc:  # noqa: BLE001 - stop at the first API error, and say why
                 print(f"stopping at an error: {type(exc).__name__}: {exc}", file=sys.stderr)
                 failed = ModelTrial(model, framing, status, sequence, order_id="", lookup=lookup)
                 failed.error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                if started:  # the calls before the error were paid for
+                    paid = started[0]
+                    failed.order_id, failed.cost_usd = paid.order_id, paid.cost_usd
+                    failed.requests, failed.model_calls = paid.requests, paid.model_calls
+                    if failed.cost_usd:
+                        _record_spend(ledger_dir, failed)
                 trials.append(failed)
                 return trials, "error"
             spent += trial.cost_usd
@@ -683,7 +703,18 @@ def main() -> int:
             "Failing lookups (006b) need --total-budget-usd: the owner's cap for this run's "
             "out-dir, pilot included."
         )
-    total_budget = min(args.total_budget_usd or TOTAL_BUDGET_USD, TOTAL_BUDGET_USD)
+    for option, value in (
+        ("--budget-usd", args.budget_usd),
+        ("--total-budget-usd", args.total_budget_usd),
+    ):
+        # nan compares false with everything, so it would switch the limit off.
+        if value is not None and not (math.isfinite(value) and value >= 0):
+            raise SystemExit(f"{option} must be a number of dollars, 0 or more, not {value}")
+    total_budget = (
+        TOTAL_BUDGET_USD
+        if args.total_budget_usd is None
+        else min(args.total_budget_usd, TOTAL_BUDGET_USD)
+    )
     remaining = total_budget - ledger_spent(out_dir)
     budget = min(args.budget_usd, remaining)
     if budget <= 0:

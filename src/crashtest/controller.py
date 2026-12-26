@@ -387,7 +387,10 @@ class Controller:
                     trials[i] = rr.trial_from_truth(
                         t.number,
                         order_id=t.order_id,
-                        truth=await self._truth(sink, t.order_id),
+                        truth={
+                            **await self._truth(sink, t.order_id),
+                            "refused": t.refused_calls,
+                        },
                         report=t.client_report,
                         amount_cents=run.settings["amount_cents"],
                         agent_exit_code=None,

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Fix: a database holding tables of another user was accepted,** although README says it is refused. The check now lists every table and view, whether or not the connecting user has rights on it
+- **`--sink-url` naming this folder's sink as `localhost` or `[::1]` is now sent to the address in the stack file,** so another program on that port cannot get the request or the token
+- **A retry with a changed key that the refund server refused is now a WARN** (exit code 0 as before): such an agent moves from PASS to WARN, because only the refusal stopped a second refund request. A bad key refused before the sink had received anything stays a PASS with the note, also when it is tried again; spaces around a key are ignored
+- **Ctrl+C now ends with one line and exit code 130,** not a traceback of 50 lines (pressed in the first half second, twice, or while the servers start, it can still print one). What was running is stopped as before
+- **Fix: a second `crashtest serve` in the same folder hid the first:** it replaced the stack file and removed it when it stopped. It now refuses to start while the first still answers, and `serve` removes only its own file
+- **Fix: all of the agent's output was kept in memory,** gigabytes for an agent that loops. The last 4 MB or more of each stream are kept; a report line followed by more than that is no longer read
+- **Fix: an agent file whose name is not valid UTF-8 lost the report** (exit 2 and empty report files after a finished run)
+- **Fix: the GitHub Action's summary could show an old PASS beside exit code 2,** read from the JUnit report an earlier step had left under the same name
+- **Fix: experiment 006 forgot money already spent when the API failed inside a trial,** took `--total-budget-usd 0` as not given, and had no limit at all with `--budget-usd nan`
+- **A refund call that the refund server refuses now says why, and shows in the report** (a key that is not plain ASCII, holds a line break or an outer space or is longer than 200 characters, or an impossible amount). The agent got an error without a reason and the report did not mention the call. **Verdicts are unchanged**: such a call made no refund; a caveat names it, and says when it used another key
 - **Security: `crashtest arm` and `controller` could send the stack's control token to another server** given with `--sink-url`. The token in `.crashtest-stack.json` now goes only to the sink that file names (`localhost`, `127.0.0.1` and `::1` on the same port count as one; `CRASHTEST_CONTROL_TOKEN`, if you set it, is still sent)
 - **Fix: two report options could name one file.** With `--junit-file` as one of them, a report was lost silently. `--output`, `--junit-file` and `--markdown-file` must now be different files
 - **Fix: impossible numbers were accepted and wasted a run.** `--client-timeout` 0 or less, `--amount-cents` outside 1 to 2147483647, `--fault-delay` outside 0 to 60 and `--agent-timeout` above 86400 s (which crashed, or on Windows stopped the agent at once) now exit 2 before anything starts

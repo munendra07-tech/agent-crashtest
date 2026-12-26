@@ -22,7 +22,7 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-Run the tests (starts PostgreSQL and both services automatically, about 20 seconds):
+Run the tests (starts PostgreSQL and both services automatically, over 20 minutes in one go on a Windows PC):
 
 ```powershell
 pytest
@@ -80,7 +80,7 @@ docker compose down -v
 
 ### On Linux or macOS
 
-The same steps, in a POSIX shell. CI installs and runs the tests this way on Ubuntu (Python 3.12) on every push, and the experiment workflow (`.github/workflows/experiment.yml`) has run the experiments on Ubuntu. On macOS, CI runs the clean install, `crashtest selftest` and both example agents (all passed on `macos-latest`); the full test suite and the experiments have not been run on macOS.
+The same steps, in a POSIX shell. CI installs and runs the tests this way on Ubuntu (Python 3.12) on every push, and the experiment workflow (`.github/workflows/experiment.yml`) has run the experiments on Ubuntu. CI also runs the full suite, the clean install and the selftests on macOS; the experiments have not been run on macOS.
 
 ```sh
 python3.12 -m venv .venv
@@ -97,7 +97,7 @@ python -m crashtest.experiment.run --local --trials 20
 The same checks run in CI on every push: see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ```powershell
-ruff check src tests; ruff format --check src tests; mypy; pytest --cov
+ruff check src tests examples tools; ruff format --check src tests examples tools; mypy; pytest --cov
 ```
 
 **Connection-drop tests and timing.** Five connection-drop tests in `tests/test_client_matrix.py` (the naive-retry test on each of the four transports and the stable-key test on stateful SSE) used to depend on the client's 1.5-second timeout (`FAST` in that file) racing the proxy's cut. On 21 November 2026 they failed once together in a full local run on a loaded Windows machine: the client timed out before the proxy cut the connection. The proxy now keeps one client to the sink for its whole life instead of creating one per commit wait, expires that client's idle connections after 1 second (before the sink's server closes them, after 5 seconds), and retries a sink read once if its connection was dropped. Trials of experiments 002, 003, 007 and 008 record those retries as `sink_retries` (results files written before the field existed, including 008's two runs of record and every 003 file, do not have it); `tests/test_drop_proxy_sink.py` covers the retry and the expiry. Since 0.2.0 the connection-drop tests give the client a 10-second timeout (`DROP` in that file). The proxy cuts the connection as soon as it sees the commit in the sink, so the cut, not the timeout, ends the client's wait, and the tests take no longer than before. Checked by delaying the proxy's commit check by 2 seconds on purpose: with the old timeout all 8 cases of these two tests (four transports each) failed, with the new one all 8 passed.
