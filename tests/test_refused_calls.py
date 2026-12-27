@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import textwrap
 import uuid
 
+import httpx
 import pytest
 from mcp import Client
 
+from crashtest import cli, scenarios
 from crashtest import refund_run as rr
-from crashtest import scenarios
+from crashtest.controller import Controller
 
 # First a normal call (its reply is held), then one retry with another key that cannot be
 # sent; then the same key again.
@@ -282,3 +285,77 @@ async def test_the_sink_says_whether_the_key_changed(sink, first, key, changed):
     (await sink.post("/refusals", json=early)).raise_for_status()  # a restart repeats it
     refused = (await sink.get("/refunds", params={"order_id": order})).json()["refused"]
     assert [c["changed_key"] for c in refused] == [False, changed, False]
+
+
+def _refuse(sink: httpx.Client, order_id: str, key: str) -> None:
+    body = {"order_id": order_id, "reason": "r", "idempotency_key": key}
+    sink.post("/refusals", json=body).raise_for_status()
+
+
+def _keyed_refund(sink: httpx.Client, order_id: str, key: str | None = None) -> None:
+    headers = {"Idempotency-Key": key} if key else {}
+    body = {"order_id": order_id, "amount_cents": 2500}
+    sink.post("/refunds", json=body, headers=headers).raise_for_status()
+
+
+def test_verdict_says_that_the_key_changed(stack, capsys):
+    order = f"o-{uuid.uuid4()}"
+    with httpx.Client(base_url=stack.sink_url, trust_env=False, timeout=30.0) as sink:
+        _keyed_refund(sink, order, f"a-{order}")
+        _refuse(sink, order, "b")
+    assert cli.main(["verdict", order, "--sink-url", stack.sink_url]) == 0
+    assert "changed its idempotency key on a retry" in capsys.readouterr().out
+
+
+def test_a_trial_judged_again_keeps_only_its_own_refused_calls():
+    """Judged again after a late call: a call refused after the trial is not counted in it."""
+    truth = {"order_id": "o", "refunds": [], "requests": []}
+    refused = [{"idempotency_key": "b", "reason": "r", "changed_key": True}]
+    before = rr.trial_from_truth(
+        1,
+        order_id="o",
+        truth={**truth, "refused": refused},
+        report="done",
+        amount_cents=2500,
+        agent_exit_code=0,
+        agent_note="",
+        elapsed_s=1.0,
+        fault_fired=True,
+        fault_record={},
+        scenario=scenarios.DEFAULT,
+    )
+    later = {**truth, "refused": [*refused, {**refused[0], "idempotency_key": "late"}]}
+    after = rr._rejudged(before, later, scenario=scenarios.DEFAULT, amount_cents=2500)
+    assert after.refused_calls == refused and after.changed_key_on_retry
+
+
+async def test_the_controller_keeps_only_a_trials_own_refused_calls_when_it_reads_again(
+    stack, monkeypatch
+):
+    """A refund for trial 1's order, and another refused call, land after it was read."""
+    c = Controller(sink_url=stack.sink_url, mcp_url=stack.mcp_url, token=stack.control_token)
+    try:
+        run = c.create_run(trials=2)
+        run_id = run["run_id"]
+        c.configure(run_id, client_timeout_s=1.0, fault_delay_s=1.5)
+        first, second = (t["order_id"] for t in run["trials"])
+        with httpx.Client(base_url=stack.sink_url, trust_env=False, timeout=30.0) as sink:
+            await c.arm(run_id, 1)
+            _keyed_refund(sink, first, f"a-{first}")
+            _refuse(sink, first, "b")
+            await c.arm(run_id, 2)
+            _keyed_refund(sink, second, f"c-{second}")
+        real = c._own_rows
+
+        async def late_refund_first(client):
+            with httpx.Client(base_url=stack.sink_url, trust_env=False) as sink:
+                _keyed_refund(sink, first)
+                _refuse(sink, first, "late")
+            return await real(client)
+
+        monkeypatch.setattr(c, "_own_rows", late_refund_first)
+        out = await c.report(run_id, {"1": "done", "2": "done"}, "json")
+        one = json.loads(out["report"])["observed"]["per_trial"][0]
+        assert (one["refunds"], len(one["refused_calls"])) == (2, 1), one
+    finally:
+        c.close()

@@ -211,3 +211,21 @@ def test_a_restart_scenario_without_a_commit_reads_only_the_end_too(stack, tmp_p
         scenario="refunds-agent-restart",
     )
     assert run.trials[0].client_report == "none", run.summary
+
+    # Its stderr too: a line far above the end is not what the note shows.
+    path.write_text(
+        'import sys\nprint("early line\\n" + "\\n" * 5000, file=sys.stderr)\nsys.exit(1)\n',
+        encoding="utf-8",
+    )
+    run = rr.run_refunds(
+        agent="fails",
+        agent_cmd=[sys.executable, str(path)],
+        mcp_url=stack.mcp_url,
+        sink_url=stack.sink_url,
+        trials=1,
+        progress=False,
+        control_token=stack.control_token,
+        scenario="refunds-agent-restart",
+    )
+    note = run.trials[0].agent_note
+    assert "exited with code 1" in note and "early line" not in note, note
