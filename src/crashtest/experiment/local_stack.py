@@ -10,12 +10,14 @@ from __future__ import annotations
 import importlib.util
 import os
 import platform
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -794,6 +796,30 @@ def _wait_for_port(
 
 
 @contextmanager
+def _ctrl_c_held() -> Iterator[None]:
+    """A Ctrl+C that arrives in this block is acted on at its end.
+
+    For starting a server: Python would otherwise raise KeyboardInterrupt inside Popen,
+    after the process exists and before the code that stops it knows of it.
+    """
+    interrupted: list[int] = []
+    # Only the main thread gets signals; a caller's own handler is left as it is.
+    hold = (
+        threading.current_thread() is threading.main_thread()
+        and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    )
+    if hold:
+        signal.signal(signal.SIGINT, lambda signum, frame: interrupted.append(signum))
+    try:
+        yield
+    finally:
+        if hold:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        if interrupted:
+            raise KeyboardInterrupt
+
+
+@contextmanager
 def local_stack(
     pgdata: str | os.PathLike[str] | None = None,
     transports: Iterable[str] = (DEFAULT_TRANSPORT,),
@@ -850,32 +876,34 @@ def local_stack(
     # not put in os.environ, so agent subprocesses do not inherit it.
     control_token.register(sink_url, token)
     try:
-        procs.append(
-            subprocess.Popen(
-                [sys.executable, "-m", "crashtest.sink"],
-                env={**env, control_token.SINK_ENV: token},
+        with _ctrl_c_held():
+            procs.append(
+                subprocess.Popen(
+                    [sys.executable, "-m", "crashtest.sink"],
+                    env={**env, control_token.SINK_ENV: token},
+                )
             )
-        )
         _wait_for_http(f"{sink_url}/health", proc=procs[0], name=SINK_NAME)
         mcp_ports: dict[str, int] = {}
         mcp_procs: dict[str, subprocess.Popen] = {}
         for name in names:
             stateless, json_response = SERVED_TRANSPORTS[name]
             mcp_ports[name] = mcp_port if (name == DEFAULT_TRANSPORT and mcp_port) else _free_port()
-            mcp_procs[name] = subprocess.Popen(
-                [sys.executable, "-m", "crashtest.refund_mcp.server"],
-                env={
-                    **env,
-                    "MCP_PORT": str(mcp_ports[name]),
-                    "MCP_STATELESS": str(stateless).lower(),
-                    "MCP_JSON_RESPONSE": str(json_response).lower(),
-                    "MCP_EVENT_STORE": str(_has_event_store(name)).lower(),
-                    "MCP_PROGRESS_DELAY_S": (
-                        str(PROGRESS_DELAY_S) if name in PROGRESS_TRANSPORTS else ""
-                    ),
-                },
-            )
-            procs.append(mcp_procs[name])
+            with _ctrl_c_held():
+                mcp_procs[name] = subprocess.Popen(
+                    [sys.executable, "-m", "crashtest.refund_mcp.server"],
+                    env={
+                        **env,
+                        "MCP_PORT": str(mcp_ports[name]),
+                        "MCP_STATELESS": str(stateless).lower(),
+                        "MCP_JSON_RESPONSE": str(json_response).lower(),
+                        "MCP_EVENT_STORE": str(_has_event_store(name)).lower(),
+                        "MCP_PROGRESS_DELAY_S": (
+                            str(PROGRESS_DELAY_S) if name in PROGRESS_TRANSPORTS else ""
+                        ),
+                    },
+                )
+                procs.append(mcp_procs[name])
         for name, port in mcp_ports.items():
             _wait_for_port(port, proc=mcp_procs[name], name=MCP_NAME)
         mcp_urls = {name: f"http://127.0.0.1:{port}/mcp" for name, port in mcp_ports.items()}
