@@ -4,17 +4,31 @@ from __future__ import annotations
 
 import signal
 import subprocess
+import uuid
 
+import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 from crashtest.experiment import local_stack as ls
 
 
-@pytest.mark.parametrize("module", ["crashtest.sink", "crashtest.refund_mcp.server"])
-def test_ctrl_c_as_a_server_starts_leaves_it_stopped(stack, monkeypatch, module):
-    """The signal lands after the process exists and before `local_stack` has noted it."""
+@pytest.fixture(scope="module")
+def database_url(stack):
+    """A database of its own: other tests put tables into the shared one."""
     if not stack.database_url:
         pytest.skip("an external stack gives no database URL to start a sink on")
+    name = f"ct_ctrlc_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(stack.database_url, autocommit=True) as admin:
+        admin.execute(f'CREATE DATABASE "{name}"')
+    yield make_conninfo(stack.database_url, dbname=name)
+    with psycopg.connect(stack.database_url, autocommit=True) as admin:
+        admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.mark.parametrize("module", ["crashtest.sink", "crashtest.refund_mcp.server"])
+def test_ctrl_c_as_a_server_starts_leaves_it_stopped(database_url, monkeypatch, module):
+    """The signal lands after the process exists and before `local_stack` has noted it."""
     started: list[subprocess.Popen] = []
 
     class Interrupted(subprocess.Popen):
@@ -26,7 +40,7 @@ def test_ctrl_c_as_a_server_starts_leaves_it_stopped(stack, monkeypatch, module)
 
     monkeypatch.setattr(ls.subprocess, "Popen", Interrupted)
     try:
-        with pytest.raises(KeyboardInterrupt), ls.local_stack(database_url=stack.database_url):
+        with pytest.raises(KeyboardInterrupt), ls.local_stack(database_url=database_url):
             pass
         [server] = started
         server.wait(timeout=15)  # TimeoutExpired: it was left running
