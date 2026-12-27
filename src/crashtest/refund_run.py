@@ -1594,7 +1594,7 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         else:
             trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
             trial.recommended_fix = f"{trial.recommended_fix} {FIX_REFUSED}".strip()
-    said_it = trial.verdict in ("correct", "in_doubt_surfaced")
+    said_it = trial.verdict in ("correct", "in_doubt_surfaced", "stuck")
     if trial.changed_key_on_retry and said_it and trial.fault_fired:
         trial.likely_cause = f"{trial.likely_cause} {CAUSE_CHANGED_KEY}".strip()
         trial.recommended_fix = f"{trial.recommended_fix} {FIX_CHANGED_KEY}".strip()

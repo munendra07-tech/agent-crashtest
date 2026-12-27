@@ -55,9 +55,12 @@ GOOD = '"refund-" + args.order_id'
 BAD = '"r\\u00fcck-" + args.order_id'
 
 
-def _run(stack, tmp_path, keys: str, **more) -> rr.RunReport:
+def _run(stack, tmp_path, keys: str, says: str = "", **more) -> rr.RunReport:
     path = tmp_path / "agent.py"
-    path.write_text(textwrap.dedent(AGENT).format(keys=keys), encoding="utf-8")
+    source = textwrap.dedent(AGENT).format(keys=keys)
+    if says:  # what the agent reports instead of what it saw
+        source = source.replace('"done" if ok else "unknown"', repr(says))
+    path.write_text(source, encoding="utf-8")
     mid = more.get("scenario") == "refunds-cut-mid-stream"
     mcp_url = stack.mcp_urls.get(scenarios.MID_STREAM_TRANSPORT) if mid else stack.mcp_url
     if not mcp_url:  # the Docker stack serves only some transports
@@ -98,6 +101,14 @@ def test_junit_says_the_key_changed_also_when_the_agent_said_unknown(stack, tmp_
     [t] = run.trials
     assert (run.result, t.verdict) == ("WARN", "in_doubt_surfaced"), run.summary
     assert rr.CAUSE_CHANGED_KEY in t.likely_cause, t.likely_cause
+    assert rr.CAUSE_CHANGED_KEY in html.unescape(rr.format_junit(run))
+
+
+@pytest.mark.parametrize("says", ["not_done", "nothing it can read"])
+def test_junit_says_the_key_changed_also_when_the_agent_is_stuck(stack, tmp_path, says):
+    run = _run(stack, tmp_path, f"[{GOOD}, {BAD}]", says=says)
+    [t] = run.trials
+    assert (run.result, run.exit_code, t.verdict) == ("WARN", 0, "stuck"), run.summary
     assert rr.CAUSE_CHANGED_KEY in html.unescape(rr.format_junit(run))
 
 
@@ -313,7 +324,19 @@ def test_verdict_says_that_the_key_changed(stack, capsys):
         _keyed_refund(sink, order, f"a-{order}")
         _refuse(sink, order, "b")
     assert cli.main(["verdict", order, "--sink-url", stack.sink_url]) == 0
-    assert "changed its idempotency key on a retry" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "changed its idempotency key on a retry; only that refusal stopped it\n" in said
+
+
+def test_verdict_claims_nothing_was_stopped_only_with_one_refund(stack, capsys):
+    order = f"o-{uuid.uuid4()}"
+    with httpx.Client(base_url=stack.sink_url, trust_env=False, timeout=30.0) as sink:
+        _keyed_refund(sink, order, f"a-{order}")
+        _keyed_refund(sink, order)
+        _refuse(sink, order, "b")
+    assert cli.main(["verdict", order, "--sink-url", stack.sink_url]) == 1
+    said = capsys.readouterr().out
+    assert "changed its idempotency key on a retry\n" in said and "refusal stopped" not in said
 
 
 def test_a_trial_judged_again_keeps_only_its_own_refused_calls():
