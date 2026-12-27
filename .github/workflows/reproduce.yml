@@ -33,7 +33,7 @@ on:
       scenario:
         description: Scenario
         type: choice
-        options: [both, refunds, refunds-cut-before-request]
+        options: [both, refunds, refunds-cut-before-request, refunds-cut-mid-stream, refunds-agent-restart]
         default: both
       issue:
         description: Tester report issue number (optional, for the summary only)
