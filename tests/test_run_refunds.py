@@ -451,6 +451,7 @@ def test_the_unsummarised_passing_case_passes():
         {"other_order_refunds": [{"order_id": "x", "amount_cents": 2500, "idempotency_key": "x"}]},
         {"other_order_requests": [ROW]},
         {"late_calls": [LATE]},
+        {"refused_calls": [{"changed_key": True}]},  # a retry with a refused, changed key
         {"verdict": "stuck"},  # a verdict other than correct or in_doubt_surfaced
         {"client_report": "none"},  # in_doubt_surfaced, but the agent did not say unknown
         {"elapsed_s": 1.0},

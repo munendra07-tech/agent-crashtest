@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **Fix: a database holding tables of another user was accepted,** although README says it is refused. The check now lists every table and view, whether or not the connecting user has rights on it
+- **Fix: a database holding tables of another user was accepted,** although README says it is refused. The check now lists every table and view, whether or not the connecting user has rights on it; those that belong to a PostgreSQL extension do not count
+- **Fix: Ctrl+C at the moment a server was being started could leave it running** (the sink or a refund server). It is now acted on as soon as the process is noted, so it is stopped with the rest
 - **`--sink-url` naming this folder's sink as `localhost` or `[::1]` is now sent to the address in the stack file,** so another program on that port cannot get the request or the token
 - **A retry with a changed key that the refund server refused is now a WARN** (exit code 0 as before): such an agent moves from PASS to WARN, because only the refusal stopped a second refund request. A bad key refused before the sink had received anything stays a PASS with the note, also when it is tried again; spaces around a key are ignored
 - **Ctrl+C now ends with one line and exit code 130,** not a traceback of 50 lines (pressed in the first half second, twice, or while the servers start, it can still print one). What was running is stopped as before

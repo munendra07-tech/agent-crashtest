@@ -419,7 +419,8 @@ def cmd_verdict(args: argparse.Namespace) -> int:
         if refused:
             print(f"{len(refused)} refund call(s) were refused by the MCP server: no refund")
         if any(c.get("changed_key") for c in refused):
-            print("the client changed its idempotency key on a retry; only that refusal stopped it")
+            only = "; only that refusal stopped it" if result["refunds"] == 1 else ""
+            print(f"the client changed its idempotency key on a retry{only}")
     return 0 if result["verdict"] == "correct" else 1
 
 
