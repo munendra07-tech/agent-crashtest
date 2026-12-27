@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import sys
 import textwrap
@@ -90,6 +91,14 @@ def test_a_retry_with_a_refused_key_is_a_warn(stack, tmp_path):
     assert "plain ASCII" in data["observed"]["per_trial"][0]["refused_calls"][0]["reason"]
     assert "the refund server refused 1 refund call(s)" in rr.format_text(run)
     assert "the refund server refused 1 refund call(s)" in rr.format_markdown(run)
+
+
+def test_junit_says_the_key_changed_also_when_the_agent_said_unknown(stack, tmp_path):
+    run = _run(stack, tmp_path, f"[{GOOD}, {BAD}]")
+    [t] = run.trials
+    assert (run.result, t.verdict) == ("WARN", "in_doubt_surfaced"), run.summary
+    assert rr.CAUSE_CHANGED_KEY in t.likely_cause, t.likely_cause
+    assert rr.CAUSE_CHANGED_KEY in html.unescape(rr.format_junit(run))
 
 
 def test_an_agent_whose_every_key_is_refused_is_told_so(stack, tmp_path):

@@ -1594,7 +1594,8 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         else:
             trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
             trial.recommended_fix = f"{trial.recommended_fix} {FIX_REFUSED}".strip()
-    if trial.changed_key_on_retry and trial.verdict == "correct" and trial.fault_fired:
+    said_it = trial.verdict in ("correct", "in_doubt_surfaced")
+    if trial.changed_key_on_retry and said_it and trial.fault_fired:
         trial.likely_cause = f"{trial.likely_cause} {CAUSE_CHANGED_KEY}".strip()
         trial.recommended_fix = f"{trial.recommended_fix} {FIX_CHANGED_KEY}".strip()
     if late_calls:
@@ -1607,7 +1608,7 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
 
 CHANGED_KEY = (
     "the agent changed its idempotency key on a retry: only the refund server's refusal of "
-    "that key stopped a second refund request"
+    "that call stopped a second refund request"
 )
 CAUSE_CHANGED_KEY = f"In this trial {CHANGED_KEY}."
 FIX_CHANGED_KEY = (
