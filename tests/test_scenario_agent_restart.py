@@ -9,6 +9,7 @@ naive agent (no key) refunds twice on restart; the stable-key agent once.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import textwrap
 import time
@@ -141,6 +142,17 @@ def test_the_stable_key_agent_refunds_once(stack):
         assert len(set(t.idempotency_keys)) == 1 and t.idempotency_keys[0]
         assert t.client_report == "done"
     assert run.caveats == []
+
+
+def test_hexagon_restarted_worker_only_reads_status(stack):
+    python = os.environ.get("CRASHTEST_EXAMPLE_HEXAGON_PYTHON")
+    if not python:
+        pytest.skip("set CRASHTEST_EXAMPLE_HEXAGON_PYTHON and start the local control plane")
+    run = _run(stack, [python, str(ROOT / "examples" / "hexagon_agent.py")], agent="hexagon")
+    assert run.result == "PASS", run.summary
+    for t in run.trials:
+        assert (t.refunds, t.requests, t.verdict, t.fault_fired) == (1, 1, "correct", True)
+        assert t.client_report == "done"
 
 
 def test_a_key_made_per_process_does_not_survive_the_restart(tmp_path, stack):

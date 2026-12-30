@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added an optional [Hexagon worker](examples/hexagon_agent.py) that checks refund status after a restart without sending a second write.
 - **Fix: a database holding tables of another user was accepted,** although README says it is refused. The check now lists every table and view, whether or not the connecting user has rights on it; those that belong to a PostgreSQL extension do not count
 - **Fix: Ctrl+C at the moment a server was being started could leave it running** (the sink or a refund server). It is now acted on as soon as the process is noted, so it is stopped with the rest
 - **`--sink-url` naming this folder's sink as `localhost` or `[::1]` is now sent to the address in the stack file,** so another program on that port cannot get the request or the token
