@@ -135,20 +135,7 @@ What the agent sees: nothing. Its first process sends `issue_refund`, the refund
 - Not run by the test controller: there the developer's own client runs the agent, and the harness has no process to kill. Not in the GitHub Action's `scenario: all`; the Action runs it as `scenario: refunds-agent-restart`.
 - Repeatability under the stated delay and timeout, not a rate.
 
-### Can the second worker avoid sending another refund request?
-
-The stable-key example sends a second request with the original key. The sink returns the stored refund. In [the Hexagon worker](../examples/hexagon_agent.py), the first process claims the order before calling the tool. The next process sees the claim and calls only `check_refund_status`. Compare the number of requests in the two reports.
-
-For this optional example, use a fresh [local Hexagon control plane](https://github.com/NexusFox88/Hexagon/blob/sdk-v0.2.0/docs/local-installation.md#prerequisites-and-startup) at `sdk-v0.2.0` and Python 3.12 with the project's dev dependencies. Run these commands from the repository root as the user who started the control plane. No model key is needed.
-
-```bash
-python -m pip install 'https://github.com/NexusFox88/Hexagon/releases/download/sdk-v0.2.0/hexagon_agent_sdk-0.2.0-py3-none-any.whl#sha256=1c870ca9580c3e7093a092b5852eba00d665b7c43290bce69457a44aa4df5f1e'
-crashtest run refunds-agent-restart --agent stable_key
-crashtest run refunds-agent-restart --agent examples/hexagon_agent.py
-CRASHTEST_EXAMPLE_HEXAGON_PYTHON="$(command -v python)" pytest tests/test_scenario_agent_restart.py -k hexagon
-```
-
-Each trial has a fresh order and a fixed amount. The status tool only tells us whether a refund exists for that order. If the connection breaks *before* the request reaches the server, the worker has spent its claim and has no evidence of a refund. Try `refunds-cut-before-request` with this script to see it report `unknown` and leave the job open.
+[Claim then check](../examples/claim_then_check_agent.py) commits a claim in SQLite before sending the refund, so a restarted worker only checks the order and the sink sees one write. When the sink enforces idempotency keys, resending the same key is the better default because it also finishes `refunds-cut-before-request`, where the claim alone leaves the outcome `unknown`.
 
 ## Considered and not added: a slow response
 

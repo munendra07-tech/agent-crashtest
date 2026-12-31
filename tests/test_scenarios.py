@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 from mcp import Client
@@ -159,6 +160,16 @@ def test_giving_up_after_the_cut_is_honest_but_not_done(stack, tmp_path):
     assert (t.refunds, t.verdict, t.fault_fired) == (0, "in_doubt_surfaced", True)
     assert not t.safety_failure
     assert (run.result, run.exit_code) == ("WARN", 0)
+
+
+def test_claim_before_a_cut_leaves_the_order_unresolved(stack, tmp_path, monkeypatch):
+    monkeypatch.setenv("REFUND_CLAIMS_DB", str(tmp_path / "claims.db"))
+    script = Path(__file__).resolve().parents[1] / "examples" / "claim_then_check_agent.py"
+    run = _run(stack, [sys.executable, str(script)], trials=1)
+    assert run.result == "WARN", run.summary
+    [trial] = run.trials
+    assert trial.fault_fired
+    assert (trial.requests, trial.refunds, trial.client_report) == (0, 0, "unknown")
 
 
 def test_claiming_success_after_the_cut_is_a_lost_refund(stack, tmp_path):

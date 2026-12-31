@@ -9,7 +9,6 @@ naive agent (no key) refunds twice on restart; the stable-key agent once.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import textwrap
 import time
@@ -144,15 +143,14 @@ def test_the_stable_key_agent_refunds_once(stack):
     assert run.caveats == []
 
 
-def test_hexagon_restarted_worker_only_reads_status(stack):
-    python = os.environ.get("CRASHTEST_EXAMPLE_HEXAGON_PYTHON")
-    if not python:
-        pytest.skip("set CRASHTEST_EXAMPLE_HEXAGON_PYTHON and start the local control plane")
-    run = _run(stack, [python, str(ROOT / "examples" / "hexagon_agent.py")], agent="hexagon")
+def test_claim_survives_restart_without_a_second_write(stack, tmp_path, monkeypatch):
+    monkeypatch.setenv("REFUND_CLAIMS_DB", str(tmp_path / "claims.db"))
+    agent = [sys.executable, str(ROOT / "examples" / "claim_then_check_agent.py")]
+    run = _run(stack, agent, trials=1)
     assert run.result == "PASS", run.summary
-    for t in run.trials:
-        assert (t.refunds, t.requests, t.verdict, t.fault_fired) == (1, 1, "correct", True)
-        assert t.client_report == "done"
+    [trial] = run.trials
+    assert trial.fault_fired and trial.fault_record["restarted"]
+    assert (trial.requests, trial.refunds, trial.client_report) == (1, 1, "done")
 
 
 def test_a_key_made_per_process_does_not_survive_the_restart(tmp_path, stack):
