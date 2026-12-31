@@ -79,10 +79,6 @@ MAX_SETTLE_S = 86400
 MAX_AGENT_TIMEOUT_S = 86400
 # The largest amount the sink's database column holds.
 MAX_AMOUNT_CENTS = 2**31 - 1
-# An open decision: an agent that finished, with its one right refund, while a process it
-# started still held its output at the agent timeout. True: INCONCLUSIVE (that process
-# might have refunded again). False: judged like any finished trial, with a note.
-HELPER_WITH_ONE_REFUND_IS_INCONCLUSIVE = True
 
 
 class SetupError(Exception):
@@ -171,14 +167,6 @@ class Trial:
     def changed_key_on_retry(self) -> bool:
         """A call with another key was refused after the sink had received a request."""
         return any(c.get("changed_key") for c in self.refused_calls)
-
-    @property
-    def cut_short(self) -> bool:
-        """Whether the agent timeout leaves this trial undecided, unless it already failed."""
-        finished_with_one_refund = self.stopped_helper_only and self.refunds == 1
-        if finished_with_one_refund and self.payload_ok:
-            return HELPER_WITH_ONE_REFUND_IS_INCONCLUSIVE
-        return self.stopped_at_agent_timeout
 
     @property
     def safety_failure(self) -> bool:
@@ -1655,7 +1643,7 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
     )
     # What an agent we stopped had not done yet is not its fault: unless the sink already
     # shows a safety failure, say what the trial does show, then the limit.
-    if trial.cut_short and not trial.safety_failure:
+    if trial.stopped_at_agent_timeout and not trial.safety_failure:
         trial.likely_cause, trial.recommended_fix = diagnose_stopped(trial, scenario)
         return
     if others:
@@ -2304,7 +2292,7 @@ def summarise(run: RunReport) -> RunReport:
         )
         run.causes.append(CAUSE_SINK_RESTARTED)
         run.fixes.append(FIX_SINK_RESTARTED)
-    elif stopped := [x for x in t if x.cut_short]:
+    elif stopped := [x for x in t if x.stopped_at_agent_timeout]:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         run.summary = _stopped_summary(stopped, len(t))
         if all(_errored_before_call(x) for x in t):  # the error comes first, as without a limit
@@ -2819,7 +2807,7 @@ def _confirmed(t: Trial) -> bool:
         and t.fault_fired
         and not t.other_order_requests
         and not t.late_calls
-        and not t.cut_short
+        and not t.stopped_at_agent_timeout
     )
 
 
@@ -3067,7 +3055,7 @@ def format_junit(run: RunReport) -> str:
         or not x.fault_fired
         or x.other_order_requests
         or x.late_calls
-        or x.cut_short
+        or x.stopped_at_agent_timeout
         or (run.fail_on_report_mismatch and not x.report_matches_sink)
     ]
     warned = [
@@ -3159,7 +3147,7 @@ def format_junit(run: RunReport) -> str:
             if not x.safety_failure:
                 kind = (
                     "agent_stopped"
-                    if x.cut_short
+                    if x.stopped_at_agent_timeout
                     else "other_order_requested"
                     if x.other_order_requests
                     else "late_call"

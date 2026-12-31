@@ -117,6 +117,8 @@ def test_an_agent_timeout_that_is_no_positive_number_is_refused(tmp_path, value)
     done, args = _action(tmp_path, value)
     assert done.returncode == 2, done.stderr
     assert b"agent-timeout must be a positive number of seconds" in done.stdout
+    said = done.stdout + done.stderr  # not printed: it could hold a workflow command
+    assert value in ("", "0", "0.0") or value.encode() not in said
     assert args == "" and not (tmp_path / "pwned").exists()
 
 

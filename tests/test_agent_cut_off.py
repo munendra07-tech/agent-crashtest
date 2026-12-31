@@ -196,15 +196,6 @@ def test_a_finished_agents_false_done_stays_a_fail(stack, tmp_path):
     assert [f.get("type") for f in ET.fromstring(rr.format_junit(run)).iter("failure")] == ["lost"]
 
 
-def test_the_open_decision_about_a_helper_is_one_switch(stack, tmp_path, monkeypatch):
-    monkeypatch.setattr(rr, "HELPER_WITH_ONE_REFUND_IS_INCONCLUSIVE", False)
-    run = _run(stack, tmp_path, ONE_KEY, HELPER)
-    assert (run.result, run.exit_code) == ("PASS", 0)
-    assert run.observed()["stopped_at_agent_timeout"] == 1  # still said, as a fact
-    assert run.observed()["confirmed_success"] == 1
-    assert not list(ET.fromstring(rr.format_junit(run)).iter("failure"))
-
-
 async def _call_again(url: str, order_id: str, key: str) -> None:
     async with Client(url) as client:
         await client.call_tool(
