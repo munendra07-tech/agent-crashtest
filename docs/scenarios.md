@@ -140,3 +140,11 @@ What the agent sees: nothing. Its first process sends `issue_refund`, the refund
 ## Considered and not added: a slow response
 
 Experiment 003's timeout sweep (the response arrives, but after the agent's timeout) was considered as `refunds-slow-response`. It is not a separate scenario: `refunds` already commits, holds the response past the agent's timeout and then sends it, which is that fault. A slow response that arrives *within* the timeout is not a fault. See [decisions.md](decisions.md).
+
+## Considered and not built: a failing status lookup
+
+In all four scenarios `check_refund_status` works. An agent that reads a failed lookup as "no refund" and refunds again without a key can therefore pass here.
+
+Treat a lookup error as "unknown": look again, retry with the same idempotency key, or tell the caller you don't know.
+
+A scenario in which the lookup fails was considered and isn't built. [Experiment 006b](experiments/006b-failing-lookup-results.md) measured the failure with one model and one prompt: 0 duplicates in 100 trials when the lookup returned an error, and 50 in 50 when the failed lookup answered "no refunds".
