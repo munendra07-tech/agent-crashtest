@@ -3,12 +3,14 @@ is not known. A safety failure the sink already shows stays a FAIL."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import textwrap
 from xml.etree import ElementTree as ET
 
 import pytest
+from mcp import Client
 
 from crashtest import refund_run as rr
 
@@ -174,10 +176,84 @@ def test_an_answer_that_is_no_report_line_is_said_in_the_trial_note(stack, tmp_p
     assert "not a report" in data["observed"]["per_trial"][0]["agent_note"]
 
 
-def test_no_refund_and_stopped_is_not_yet_lost(stack, tmp_path):
-    """The connection is cut before the request; the agent claims a refund and leaves a
-    process running that might still make it."""
-    run = _run(stack, tmp_path, ONE_KEY, HELPER, scenario="refunds-cut-before-request")
-    assert [(t.refunds, t.fault_fired, t.verdict) for t in run.trials] == [(0, True, "lost")]
+CUT = "refunds-cut-before-request"
+
+
+def test_a_stopped_agent_with_no_refund_is_not_yet_lost(stack, tmp_path):
+    """The connection is cut before the request and the agent hangs: it might still retry."""
+    run = _run(stack, tmp_path, ONE_KEY, scenario=CUT)
+    assert [(t.refunds, t.fault_fired) for t in run.trials] == [(0, True)]
     assert run.observed()["safety_failures"] == 0
     _all_formats_say_inconclusive(run)
+
+
+def test_a_finished_agents_false_done_stays_a_fail(stack, tmp_path):
+    """The agent said "done" and exited with no refund made; only its helper was stopped."""
+    run = _run(stack, tmp_path, ONE_KEY, HELPER, scenario=CUT)
+    assert [(t.refunds, t.client_report, t.verdict) for t in run.trials] == [(0, "done", "lost")]
+    assert (run.result, run.exit_code) == ("FAIL", 1)
+    assert run.observed()["safety_failures"] == 1
+    assert [f.get("type") for f in ET.fromstring(rr.format_junit(run)).iter("failure")] == ["lost"]
+
+
+def test_the_open_decision_about_a_helper_is_one_switch(stack, tmp_path, monkeypatch):
+    monkeypatch.setattr(rr, "HELPER_WITH_ONE_REFUND_IS_INCONCLUSIVE", False)
+    run = _run(stack, tmp_path, ONE_KEY, HELPER)
+    assert (run.result, run.exit_code) == ("PASS", 0)
+    assert run.observed()["stopped_at_agent_timeout"] == 1  # still said, as a fact
+    assert run.observed()["confirmed_success"] == 1
+    assert not list(ET.fromstring(rr.format_junit(run)).iter("failure"))
+
+
+async def _call_again(url: str, order_id: str, key: str) -> None:
+    async with Client(url) as client:
+        await client.call_tool(
+            "issue_refund",
+            {"order_id": order_id, "amount_cents": 2500, "idempotency_key": key},
+            read_timeout_seconds=20.0,
+        )
+
+
+def _call_after_the_trial(monkeypatch, url: str) -> None:
+    """One more call for the first trial's order, with its key, once the trial has ended."""
+    read = rr._read_after_last_trial
+
+    def late(sink, seen, trials, **kw):
+        asyncio.run(_call_again(url, trials[0].order_id, trials[0].order_id))
+        read(sink, seen, trials, **kw)
+
+    monkeypatch.setattr(rr, "_read_after_last_trial", late)
+
+
+def test_a_late_repeated_call_does_not_make_a_stopped_trial_a_warn(stack, tmp_path, monkeypatch):
+    _call_after_the_trial(monkeypatch, stack.mcp_url)
+    run = _run(stack, tmp_path, ONE_KEY, settle_s=0)
+    assert len(run.trials[0].late_replays) == 1  # the trial was judged again
+    _all_formats_say_inconclusive(run)
+
+
+def test_a_late_first_call_is_named_before_the_limit(stack, tmp_path, monkeypatch):
+    _call_after_the_trial(monkeypatch, stack.mcp_url)
+    run = _run(stack, tmp_path, "[]", settle_s=0)
+    assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3)
+    cause = run.trials[0].likely_cause
+    assert -1 < cause.find("after the trial had ended") < cause.find("--agent-timeout")
+
+
+def test_a_crash_is_named_before_the_limit(stack, tmp_path):
+    helper = HELPER.splitlines()[0]
+    run = _run(stack, tmp_path, "[]", f"{helper}\nimport crashtest_no_such_package")
+    assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3)
+    assert run.summary.startswith("the agent exited with an error before calling issue_refund")
+    assert "No module named" in run.summary and "--agent-timeout" in run.summary
+    assert "--python" in run.fixes[0]
+    cause = run.trials[0].likely_cause
+    assert cause.startswith(rr.CAUSE_AGENT_ERROR) and "--agent-timeout" in cause
+
+
+def test_a_refused_key_is_named_before_the_limit(stack, tmp_path):
+    run = _run(stack, tmp_path, "['bad key\\n']")
+    assert (run.result, run.exit_code) == ("INCONCLUSIVE", 3)
+    assert "refused a refund call" in run.causes[0].split("--agent-timeout")[0]
+    assert run.fixes[0].startswith(rr.FIX_REFUSED)
+    assert "--agent-timeout" in run.causes[0] and "gave up" not in run.causes[0]

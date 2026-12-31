@@ -58,6 +58,7 @@ def test_an_earlier_report_is_not_shown_for_a_run_that_made_none(tmp_path):
         "TRIALS": "1",
         "SCENARIO": "refunds",
         "FAIL_ON_DUPLICATE": "true",
+        "AGENT_TIMEOUT": "60",
     }
     done = subprocess.run(
         [bash, "-e", "run.sh"], cwd=tmp_path, env=env, capture_output=True, timeout=60
@@ -65,3 +66,62 @@ def test_an_earlier_report_is_not_shown_for_a_run_that_made_none(tmp_path):
     assert done.returncode == 2, done.stderr
     summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
     assert "| `refunds` | (no report) | 2 |" in summary, summary
+
+
+def _action(tmp_path, agent_timeout: str) -> tuple[subprocess.CompletedProcess[bytes], str]:
+    """The run script with a crashtest that only records its arguments."""
+    bash = _bash()
+    if bash is None:
+        pytest.skip("no bash to run the Action's script")
+    (tmp_path / "bin").mkdir()
+    stub = tmp_path / "bin" / "crashtest"
+    stub.write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > args.txt\nexit 3\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    stub.chmod(0o755)
+    (tmp_path / "run.sh").write_text(_script(), encoding="utf-8", newline="\n")
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            [str(tmp_path / "bin"), str(Path(sys.executable).parent), os.environ["PATH"]]
+        ),
+        "GITHUB_WORKSPACE": ".",
+        "RUNNER_TEMP": ".",
+        "GITHUB_STEP_SUMMARY": "summary.md",
+        "GITHUB_OUTPUT": "output.txt",
+        "AGENT": "x",
+        "TRIALS": "1",
+        "SCENARIO": "refunds",
+        "FAIL_ON_DUPLICATE": "false",
+        "AGENT_TIMEOUT": agent_timeout,
+    }
+    done = subprocess.run(
+        [bash, "-e", "run.sh"], cwd=tmp_path, env=env, capture_output=True, timeout=60
+    )
+    args = tmp_path / "args.txt"
+    return done, args.read_text(encoding="utf-8") if args.exists() else ""
+
+
+@pytest.mark.parametrize("seconds", ["60", "180", "2.5"])
+def test_the_agent_timeout_is_passed_on(tmp_path, seconds):
+    done, args = _action(tmp_path, seconds)
+    assert f"--agent-timeout\n{seconds}\n" in args, done.stderr
+    assert done.returncode == 3
+    assert b"agent-timeout input" in done.stdout  # the INCONCLUSIVE message names it
+
+
+@pytest.mark.parametrize("value", ["", "0", "0.0", "-5", "abc", "1; touch pwned", "$(touch pwned)"])
+def test_an_agent_timeout_that_is_no_positive_number_is_refused(tmp_path, value):
+    done, args = _action(tmp_path, value)
+    assert done.returncode == 2, done.stderr
+    assert b"agent-timeout must be a positive number of seconds" in done.stdout
+    assert args == "" and not (tmp_path / "pwned").exists()
+
+
+def test_the_agent_timeout_input_is_never_pasted_into_the_script():
+    text = (ROOT / "action.yml").read_text(encoding="utf-8")
+    assert "  agent-timeout:\n" in text and 'default: "60"' in text
+    assert "AGENT_TIMEOUT: ${{ inputs.agent-timeout }}" in text
+    assert "${{" not in _script()

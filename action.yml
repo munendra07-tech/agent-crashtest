@@ -42,9 +42,17 @@ inputs:
     description: >-
       "true" fails the step when the sink holds a duplicate (or lost) refund. With
       "false" the report is still written and the step passes. Environment errors and
-      an unconfirmed fault always fail it.
+      an INCONCLUSIVE run (an unconfirmed fault, or an agent stopped at agent-timeout)
+      always fail it.
     required: false
     default: "true"
+  agent-timeout:
+    description: >-
+      Seconds the agent may run in one trial before it is stopped (crashtest run
+      --agent-timeout). A trial stopped there is INCONCLUSIVE, unless it has already
+      failed, so raise it for a slow agent, for example to 180.
+    required: false
+    default: "60"
 
 outputs:
   result:
@@ -91,6 +99,7 @@ runs:
         TRIALS: ${{ inputs.trials }}
         SCENARIO: ${{ inputs.scenario }}
         FAIL_ON_DUPLICATE: ${{ inputs.fail-on-duplicate-effect }}
+        AGENT_TIMEOUT: ${{ inputs.agent-timeout }}
       run: |
         case "$SCENARIO" in
           refunds|refunds-cut-before-request|refunds-cut-mid-stream|refunds-agent-restart) scenarios="$SCENARIO" ;;
@@ -98,6 +107,10 @@ runs:
           every) scenarios="refunds refunds-cut-before-request refunds-cut-mid-stream refunds-agent-restart" ;;
           *) echo "::error title=agent-crashtest::unknown scenario '${SCENARIO}' (refunds, refunds-cut-before-request, refunds-cut-mid-stream, refunds-agent-restart, all or every)"; exit 2 ;;
         esac
+        # The value is not echoed: it could hold a workflow command.
+        if ! [[ "$AGENT_TIMEOUT" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] || [[ "$AGENT_TIMEOUT" =~ ^[0.]+$ ]]; then
+          echo "::error title=agent-crashtest::agent-timeout must be a positive number of seconds"; exit 2
+        fi
         junits=""; codes=""; results=""; ran=""; rows=""
         for s in $scenarios; do
           if [ "$s" = refunds ]; then junit="${GITHUB_WORKSPACE}/crashtest-junit.xml"
@@ -105,7 +118,7 @@ runs:
           # An earlier step's report under the same name would be shown as this run's.
           rm -f "$junit"
           set +e
-          crashtest run "$s" --agent "$AGENT" --trials "$TRIALS"             --data-dir "${RUNNER_TEMP}/crashtest-pgdata"             --junit-file "$junit" --markdown-file "$GITHUB_STEP_SUMMARY"
+          crashtest run "$s" --agent "$AGENT" --trials "$TRIALS"             --agent-timeout "$AGENT_TIMEOUT"             --data-dir "${RUNNER_TEMP}/crashtest-pgdata"             --junit-file "$junit" --markdown-file "$GITHUB_STEP_SUMMARY"
           code=$?
           set -e
           echo "${s}: exit code ${code}"
@@ -150,7 +163,7 @@ runs:
             echo "::warning title=agent-crashtest::duplicate or lost refund (fail-on-duplicate-effect is off)"
             ;;
           3)
-            echo "::error title=agent-crashtest::INCONCLUSIVE: no result, for example because the fault was not confirmed, the agent was stopped at its timeout, or the sink could not be read after the last trial (see the report above)"
+            echo "::error title=agent-crashtest::INCONCLUSIVE: no result, for example because the fault was not confirmed, the agent was stopped at its timeout (the agent-timeout input), or the sink could not be read after the last trial (see the report above)"
             exit 3
             ;;
           *)

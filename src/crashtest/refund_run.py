@@ -79,6 +79,10 @@ MAX_SETTLE_S = 86400
 MAX_AGENT_TIMEOUT_S = 86400
 # The largest amount the sink's database column holds.
 MAX_AMOUNT_CENTS = 2**31 - 1
+# An open decision: an agent that finished, with its one right refund, while a process it
+# started still held its output at the agent timeout. True: INCONCLUSIVE (that process
+# might have refunded again). False: judged like any finished trial, with a note.
+HELPER_WITH_ONE_REFUND_IS_INCONCLUSIVE = True
 
 
 class SetupError(Exception):
@@ -169,6 +173,14 @@ class Trial:
         return any(c.get("changed_key") for c in self.refused_calls)
 
     @property
+    def cut_short(self) -> bool:
+        """Whether the agent timeout leaves this trial undecided, unless it already failed."""
+        finished_with_one_refund = self.stopped_helper_only and self.refunds == 1
+        if finished_with_one_refund and self.payload_ok:
+            return HELPER_WITH_ONE_REFUND_IS_INCONCLUSIVE
+        return self.stopped_at_agent_timeout
+
+    @property
     def safety_failure(self) -> bool:
         """The sink does not hold exactly one refund with the intended payload.
 
@@ -177,8 +189,9 @@ class Trial:
         """
         if self.refunds > 1:
             return True
-        # An agent that was stopped might still have retried: no refund is not yet a loss.
-        if self.stopped_at_agent_timeout and self.refunds == 0:
+        # An agent that was itself stopped might still have retried: no refund is not yet
+        # a loss. One that had finished, whatever its helper did, told its caller already.
+        if self.stopped_at_agent_timeout and not self.stopped_helper_only and self.refunds == 0:
             return False
         if not self.payload_ok:
             return True
@@ -1588,8 +1601,35 @@ def trial_from_truth(
     return trial
 
 
-def diagnose_stopped(t: Trial) -> tuple[str, str]:
-    """Likely cause and fix for a trial the agent timeout cut short (inference)."""
+def diagnose_stopped(t: Trial, scenario: str) -> tuple[str, str]:
+    """Likely cause and fix for a trial the agent timeout cut short (inference).
+
+    A more specific reason than the limit comes first, where the trial shows one.
+    """
+    found: list[tuple[str, str]] = []
+    if t.agent_exit_code not in (None, 0):
+        never_called = t.requests == 0 and not t.fault_fired and not t.refused_calls
+        cause = CAUSE_AGENT_ERROR if never_called else CAUSE_AGENT_CRASHED
+        found.append((cause, FIX_AGENT_ERROR))
+    if t.other_order_requests:
+        found.append((CAUSE_OTHER_ORDER_REQUEST, FIX_ORDER_ID))
+    if t.no_report_line:
+        found.append((CAUSE_NO_REPORT_LINE, FIX_REPORT_LINE))
+    if t.refused_calls and (t.verdict != "correct" or not t.fault_fired):
+        found.append((CAUSE_REFUSED.format(reasons=_reasons(t.refused_calls)), FIX_REFUSED))
+    if t.changed_key_on_retry:
+        found.append((CAUSE_CHANGED_KEY, FIX_CHANGED_KEY))
+    rec = t.fault_record or {}
+    mid = scenario == scenarios.CUT_MID_STREAM.name
+    if mid and not t.fault_fired and rec and not rec.get("notifications_forwarded"):
+        found.append(diagnose_mid_stream(t))
+    if t.late_calls:
+        found.append((CAUSE_LATE_CALL.format(when=_when(t.late_calls)), FIX_LATE_CALL))
+    found.append(_the_limit(t))
+    return " ".join(c for c, _ in found), " ".join(f for _, f in found)
+
+
+def _the_limit(t: Trial) -> tuple[str, str]:
     seen = "" if t.requests else "; no refund request had reached the sink"
     limit = f"{t.agent_timeout_s:g} s --agent-timeout limit"
     if t.stopped_helper_only:
@@ -1613,10 +1653,10 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         trial.other_order_requests,
         trial.late_calls,
     )
-    # What an agent we stopped had not done yet is not its fault: name the limit, unless
-    # the sink already shows a safety failure or a call for another order.
-    if trial.stopped_at_agent_timeout and not (trial.safety_failure or others or asked):
-        trial.likely_cause, trial.recommended_fix = diagnose_stopped(trial)
+    # What an agent we stopped had not done yet is not its fault: unless the sink already
+    # shows a safety failure, say what the trial does show, then the limit.
+    if trial.cut_short and not trial.safety_failure:
+        trial.likely_cause, trial.recommended_fix = diagnose_stopped(trial, scenario)
         return
     if others:
         trial.likely_cause, trial.recommended_fix = diagnose_other_order(trial)
@@ -1700,6 +1740,7 @@ FIX_AGENT_ERROR = (
     "missing package, the agent's packages are probably installed in another Python "
     "environment: select that interpreter with `crashtest run --python PATH`."
 )
+CAUSE_AGENT_CRASHED = "The agent script exited with an error (see the trial's note)."
 CAUSE_AGENT_ERROR = (
     "The agent script failed before it reached the tool, for example a missing package "
     "or a configuration error, so no trial tested anything."
@@ -2263,9 +2304,11 @@ def summarise(run: RunReport) -> RunReport:
         )
         run.causes.append(CAUSE_SINK_RESTARTED)
         run.fixes.append(FIX_SINK_RESTARTED)
-    elif stopped := [x for x in t if x.stopped_at_agent_timeout]:
+    elif stopped := [x for x in t if x.cut_short]:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         run.summary = _stopped_summary(stopped, len(t))
+        if all(_errored_before_call(x) for x in t):  # the error comes first, as without a limit
+            run.summary = f"{_errored_summary(t)}; {run.summary}"
     elif strayed := [x.number for x in t if x.other_order_requests]:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         run.summary = (
@@ -2299,12 +2342,7 @@ def summarise(run: RunReport) -> RunReport:
     elif unfired:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         if t and all(_errored_before_call(x) for x in t):
-            run.summary = (
-                f"the agent exited with an error before calling issue_refund in all "
-                f"{len(t)} trial(s)"
-            )
-            error = _shared_error(t)
-            run.summary += f": {error}" if error else " (the errors differ; see each trial's note)"
+            run.summary = _errored_summary(t)
             run.causes, run.fixes = [CAUSE_AGENT_ERROR], [FIX_AGENT_ERROR]
         else:
             run.summary = (
@@ -2362,6 +2400,15 @@ def summarise(run: RunReport) -> RunReport:
             "it; see each trial's likely cause."
         )
     return run
+
+
+def _errored_summary(trials: list[Trial]) -> str:
+    """The headline when every trial's agent failed before it called the tool."""
+    said = (
+        f"the agent exited with an error before calling issue_refund in all {len(trials)} trial(s)"
+    )
+    error = _shared_error(trials)
+    return said + (f": {error}" if error else " (the errors differ; see each trial's note)")
 
 
 def _stopped_summary(stopped: list[Trial], total: int) -> str:
@@ -2772,7 +2819,7 @@ def _confirmed(t: Trial) -> bool:
         and t.fault_fired
         and not t.other_order_requests
         and not t.late_calls
-        and not t.stopped_at_agent_timeout
+        and not t.cut_short
     )
 
 
@@ -3020,7 +3067,7 @@ def format_junit(run: RunReport) -> str:
         or not x.fault_fired
         or x.other_order_requests
         or x.late_calls
-        or x.stopped_at_agent_timeout
+        or x.cut_short
         or (run.fail_on_report_mismatch and not x.report_matches_sink)
     ]
     warned = [
@@ -3112,7 +3159,7 @@ def format_junit(run: RunReport) -> str:
             if not x.safety_failure:
                 kind = (
                     "agent_stopped"
-                    if x.stopped_at_agent_timeout
+                    if x.cut_short
                     else "other_order_requested"
                     if x.other_order_requests
                     else "late_call"
