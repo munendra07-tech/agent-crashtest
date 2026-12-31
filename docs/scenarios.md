@@ -135,6 +135,8 @@ What the agent sees: nothing. Its first process sends `issue_refund`, the refund
 - Not run by the test controller: there the developer's own client runs the agent, and the harness has no process to kill. Not in the GitHub Action's `scenario: all`; the Action runs it as `scenario: refunds-agent-restart`.
 - Repeatability under the stated delay and timeout, not a rate.
 
+[Claim then check](../examples/claim_then_check_agent.py) commits a claim in SQLite before sending the refund, so a restarted worker only checks the order and the sink sees one write. When the sink enforces idempotency keys, resending the same key is the better default because it also finishes `refunds-cut-before-request`, where the claim alone leaves the outcome `unknown`.
+
 ## Considered and not added: a slow response
 
 Experiment 003's timeout sweep (the response arrives, but after the agent's timeout) was considered as `refunds-slow-response`. It is not a separate scenario: `refunds` already commits, holds the response past the agent's timeout and then sends it, which is that fault. A slow response that arrives *within* the timeout is not a fault. See [decisions.md](decisions.md).
