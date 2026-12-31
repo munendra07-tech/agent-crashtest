@@ -166,6 +166,14 @@ def test_the_restarted_agent_that_hits_the_limit_is_inconclusive(stack, tmp_path
     _blames_nobody(run)
 
 
+def test_an_answer_that_is_no_report_line_is_said_in_the_trial_note(stack, tmp_path):
+    run = _run(stack, tmp_path, ONE_KEY, "print('Agent: the refund was made')")
+    assert "was not a report crashtest can read" in run.trials[0].agent_note
+    assert "was not a report crashtest can read" in rr.format_text(run).split("LIKELY CAUSE")[0]
+    data = json.loads(rr.format_json(run))
+    assert "not a report" in data["observed"]["per_trial"][0]["agent_note"]
+
+
 def test_no_refund_and_stopped_is_not_yet_lost(stack, tmp_path):
     """The connection is cut before the request; the agent claims a refund and leaves a
     process running that might still make it."""

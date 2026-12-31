@@ -1109,6 +1109,8 @@ def run_trial(
         stopped=stopped,
         agent_timeout_s=agent_timeout_s,
     )
+    if trial.no_report_line:
+        trial.agent_note = "; ".join(x for x in (trial.agent_note, NOTE_NO_REPORT_LINE) if x)
     trial.reply_may_have_arrived = (
         spec.fault == "lost_response"
         and trial.requests == 1
@@ -1684,6 +1686,7 @@ FIX_REPORT_LINE = (
     'Print one line such as {"report": "done"} ("done", "unknown" or "not_done") as the '
     "last line on stdout, on one line and in UTF-8."
 )
+NOTE_NO_REPORT_LINE = "the last line on stdout was not a report crashtest can read"
 FIX_STOPPED = (
     "Raise --agent-timeout so that the agent can finish (a slow model may need 180 or "
     "more), and run again."
