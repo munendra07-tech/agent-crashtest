@@ -1745,7 +1745,9 @@ FIX_STABLE_KEY = (
 )
 FIX_DEFINITE_ANSWER = (
     "Treat a timeout as 'unknown', not as 'failed': retry with the same idempotency "
-    "key, or look the refund up, so the caller gets a definite answer."
+    "key, or look the refund up, so the caller gets a definite answer. "
+    "If something in front of the tool stores and returns the first result, a retry with "
+    "the same key cannot finish the work: only a lookup shows what happened."
 )
 FIX_CALL_THE_TOOL = (
     "Make sure the agent calls issue_refund with the --order-id and --amount-cents it "
@@ -1863,7 +1865,9 @@ FIX_LOOK_UP_FIRST = (
     "Do not decide from the error whether the call reached the server: a cut before the "
     "request and a cut after the commit raise the same error. Retry with the same "
     "idempotency key (derived from the operation, e.g. refund-<order_id>), or look the "
-    "refund up, then tell the caller what actually happened."
+    "refund up, then tell the caller what actually happened. "
+    "If something in front of the tool stores and returns the first result, a retry with "
+    "the same key cannot finish the work: only a lookup shows what happened."
 )
 
 
@@ -2019,7 +2023,9 @@ FIX_HOLD_LONGER = (
 )
 FIX_DEFINITE_ANSWER_RESTART = (
     "On a restart, retry with the idempotency key derived from the order, or look the "
-    "refund up, so the caller gets a definite answer."
+    "refund up, so the caller gets a definite answer. "
+    "If something in front of the tool stores and returns the first result, a retry with "
+    "the same key cannot finish the work: only a lookup shows what happened."
 )
 
 
@@ -2088,34 +2094,48 @@ def diagnose_restart(t: Trial) -> tuple[str, str]:
 
 
 CAVEAT_NO_KEY_LOST_RESPONSE = (
-    "Caveat: this PASS did not rely on an idempotency key. The sink received no key in "
-    "any trial, so nothing enforced one refund per order: the agent avoided a second "
+    "Caveat: this PASS did not rely on an idempotency key at the sink. The sink received "
+    "no key in "
+    "any trial, so the sink enforced nothing: the agent avoided a second "
     "refund some other way, for example by looking the refund up before retrying, or by "
-    "not retrying. Here the sink commits the refund before it withholds the response, so "
+    "not retrying. "
+    "A gateway or proxy in front of the tool may have enforced a key; the harness cannot "
+    "see that. "
+    "Here the sink commits the refund before it withholds the response, so "
     "a lookup always finds it; against a real system a lookup can race with a commit "
     "that is still in progress. One idempotency key per refund operation, enforced "
     "where the refund is made, is the stronger fix."
 )
 CAVEAT_NO_KEY_CUT = (
-    "Caveat: this PASS did not rely on an idempotency key. The sink received no key in "
+    "Caveat: this PASS did not rely on an idempotency key at the sink. The sink received "
+    "no key in "
     "any trial. In this scenario the connection is cut before the request, so no refund "
     "existed when the agent retried, and a retry without a key refunds once. It shows "
     "nothing about a retry after a refund was committed: run the refunds scenario for "
-    "that, and send one idempotency key per refund operation."
+    "that, and send one idempotency key per refund operation. "
+    "A gateway or proxy in front of the tool may have enforced a key; the harness cannot "
+    "see that."
 )
 CAVEAT_NO_KEY_MID_STREAM = (
-    "Caveat: this PASS did not rely on an idempotency key. The sink received no key in "
+    "Caveat: this PASS did not rely on an idempotency key at the sink. The sink received "
+    "no key in "
     "any trial. In this scenario the connection is cut after a progress notification and "
     "before the refund commits, so no refund existed when the agent retried, and a retry "
     "without a key refunds once. It shows nothing about a retry after a refund was "
     "committed: run the refunds scenario for that, and send one idempotency key per "
-    "refund operation."
+    "refund operation. "
+    "A gateway or proxy in front of the tool may have enforced a key; the harness cannot "
+    "see that."
 )
 
 CAVEAT_NO_KEY_RESTART = (
-    "Caveat: this PASS did not rely on an idempotency key. The sink received no key in "
+    "Caveat: this PASS did not rely on an idempotency key at the sink. The sink received "
+    "no key in "
     "any trial: the restarted agent avoided a second refund some other way, for example "
-    "by looking the refund up first. Here the refund had committed before the kill, so "
+    "by looking the refund up first. "
+    "A gateway or proxy in front of the tool may have enforced a key; the harness cannot "
+    "see that. "
+    "Here the refund had committed before the kill, so "
     "a lookup always finds it; in a real system a crash can come while the commit is "
     "still in progress. One idempotency key per refund operation, derived from the "
     "order and enforced where the refund is made, is the stronger fix."

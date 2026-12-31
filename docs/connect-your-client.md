@@ -119,6 +119,20 @@ print(report_matches_sink(effects=effects, intended=1, report="done"))  # False
 
 [`subjects/mcp_sdk.py`](../subjects/mcp_sdk.py) is the reference `mcp` client wrapped this way. It makes one call, never retries itself, and prints one JSON line: `ok`, `error` or `raised`. The other files in `subjects/` do the same for CrewAI, Microsoft agent-framework, LangGraph and pydantic-ai on DBOS. To add your client to the experiment that drives them (`python -m crashtest.experiment.single_call`), save a script with the same arguments (`--mcp-url`, `--order-id`, `--amount-cents`, `--timeout`) and the same one-line JSON report as `subjects/<name>.py`, then pass `--subject <name>=<path to the Python that has your client installed>`. See [experiment 003](experiments/003-mcp-client-libraries.md) for the full command.
 
+## Testing a gateway
+
+A gateway or proxy that sits between your agent and the refund tool can enforce the idempotency key itself. To test it, build this path:
+
+agent → gateway → connector → `issue_refund`
+
+- The agent sends the gateway one key per order, for example `refund-<order_id>`, and retries as it normally would.
+- The connector is the MCP client that the gateway calls. It calls `issue_refund` at the `--mcp-url` the agent was given, with that order ID and amount. It passes **no** `idempotency_key` and never retries, so the tool cannot be what prevents a second refund. It asks for progress (`progress_callback` in the Python client), or the fault in `refunds-cut-mid-stream` does not fire.
+- Run the path as your agent: `crashtest run --agent my_agent.py`, once per [scenario](scenarios.md).
+
+Then run a **control**: the same agent, connector and scenarios, with the gateway taken out, so that the agent's retry goes straight to the connector. Only the control shows that the protection comes from the gateway. If the control does not give two refunds in `refunds`, the run with the gateway shows nothing about it.
+
+What the result can show is that the gateway lets the refund happen **at most once**. A gateway that stores the first result and returns it for every retry with that key does not finish work that was cut: in the two cut scenarios no refund is made, and only a lookup tells the agent so. The harness sees what reaches the sink, not the gateway, so a PASS caveat that says the sink received no key is expected here.
+
 ## Reset between runs
 
 ```sh
