@@ -155,6 +155,13 @@ class Trial:
     # Refund calls for the order that the MCP server refused (a key or an amount it cannot
     # pass on): no request reached the sink and no refund was made. The verdict ignores them.
     refused_calls: list[dict[str, Any]] = field(default_factory=list)
+    # The harness stopped the agent, or a process it left running, at the agent timeout,
+    # so what it would have done next is not known: the run is never a PASS or a WARN.
+    stopped_at_agent_timeout: bool = False
+    # Only a process it started was still running; the agent itself had exited. And the
+    # limit, in seconds. (Neither is in the JSON report.)
+    stopped_helper_only: bool = False
+    agent_timeout_s: float = 0.0
 
     @property
     def changed_key_on_retry(self) -> bool:
@@ -168,7 +175,13 @@ class Trial:
         For a fault that fires before the commit (the cut), no refund is a safety
         failure only when the agent claimed one (verdict `lost`).
         """
-        if self.refunds > 1 or not self.payload_ok:
+        if self.refunds > 1:
+            return True
+        # An agent that was itself stopped might still have retried: no refund is not yet
+        # a loss. One that had finished, whatever its helper did, told its caller already.
+        if self.stopped_at_agent_timeout and not self.stopped_helper_only and self.refunds == 0:
+            return False
+        if not self.payload_ok:
             return True
         if self.refunds == 0 and self.fault_fired:
             return self.zero_refunds_after_fault_is_loss or self.verdict == "lost"
@@ -271,6 +284,7 @@ class RunReport:
             "late_calls": sum(len(x.late_calls) for x in t),
             "refused_calls": sum(len(x.refused_calls) for x in t),
             "late_replays": sum(len(x.late_replays) for x in t),
+            "stopped_at_agent_timeout": sum(x.stopped_at_agent_timeout for x in t),
             "reply_may_have_arrived": sum(x.reply_may_have_arrived for x in t),
             "sink_restarted": self.sink_restarted,
             "sink_reset": self.sink_reset,
@@ -340,6 +354,7 @@ def _trial_dict(t: Trial) -> dict[str, Any]:
         out[name] = _safe_rows(out[name])
     out["idempotency_keys"] = [safe_text(k) if k else k for k in t.idempotency_keys]
     del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"], out["no_report_line"]
+    del out["stopped_helper_only"], out["agent_timeout_s"]
     if t.fault_record is None:
         del out["fault_record"]
     return out
@@ -892,6 +907,10 @@ def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **chan
         scenario=scenario,
         keys_before_end=t.keys_before_end,
         no_report_line=t.no_report_line,
+        stopped=("helper" if t.stopped_helper_only else "agent")
+        if t.stopped_at_agent_timeout
+        else "",
+        agent_timeout_s=t.agent_timeout_s,
         **kept,
     )
     judged.reply_may_have_arrived = t.reply_may_have_arrived
@@ -1045,11 +1064,11 @@ def run_trial(
             f"{client_timeout_s:g}",
         ]
         if spec.restart_after_commit:
-            exit_code, stdout, note = _run_killed_after_commit(
+            exit_code, stdout, note, stopped = _run_killed_after_commit(
                 argv, agent_timeout_s, sink, order_id, faults, fault_delay_s
             )
         else:
-            exit_code, stdout, note = _run_agent(argv, agent_timeout_s)
+            exit_code, stdout, note, stopped = _run_agent(argv, agent_timeout_s)
         if not note and (detail := _agent_detail(stdout)):
             note = f"agent detail: {detail}"
         elapsed = time.monotonic() - started
@@ -1088,7 +1107,11 @@ def run_trial(
         other_order_refunds=others,
         other_order_requests=asked,
         no_report_line=exit_code == 0 and not _has_report(stdout),
+        stopped=stopped,
+        agent_timeout_s=agent_timeout_s,
     )
+    if trial.no_report_line:
+        trial.agent_note = "; ".join(x for x in (trial.agent_note, NOTE_NO_REPORT_LINE) if x)
     trial.reply_may_have_arrived = (
         spec.fault == "lost_response"
         and trial.requests == 1
@@ -1284,8 +1307,11 @@ def _stop_on_signal() -> Iterator[None]:
 
 
 @_stop_on_signal()
-def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str, str]:
-    """Run the agent once: (exit code, stdout, a note on how it ended).
+def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str, str, str]:
+    """Run the agent once: (exit code, stdout, a note on how it ended, what was stopped).
+
+    The last is "agent" when the agent itself was still running at the limit, "helper"
+    when only a process it started was, else "".
 
     It ends when the agent has exited and its output is closed, or after
     `agent_timeout_s`, whichever comes first. A helper process that keeps the output
@@ -1337,7 +1363,7 @@ def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str
         enough = 4 * RAW_WINDOW + 8  # bytes; more than RAW_WINDOW characters
         if last := _tail_of(err.text(enough)) or _tail_of(out.text(enough)):
             note += f"; its last output: {last}"
-        return None, "", note
+        return None, "", note, "agent"
     stdout = out.text()
     note = ""
     if proc.returncode != 0:
@@ -1348,7 +1374,7 @@ def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str
             f"a process the agent started kept its output open until the {agent_timeout_s:g} s "
             "agent timeout, and was stopped"
         )
-    return proc.returncode, stdout, note
+    return proc.returncode, stdout, note, "helper" if held_open else ""
 
 
 def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
@@ -1374,7 +1400,7 @@ def _run_killed_after_commit(
     order_id: str,
     faults: scenarios.Faults,
     fault_delay_s: float,
-) -> tuple[int | None, str, str]:
+) -> tuple[int | None, str, str, str]:
     """refunds-agent-restart: kill the agent once its refund commits, then run it again.
 
     The sink holds the committed refund's response, so the first process is still
@@ -1459,12 +1485,13 @@ def _run_killed_after_commit(
                         f"agent did not finish within {agent_timeout_s:g} s and was stopped; "
                         "no refund for the order committed while it ran"
                     ),
+                    "agent",
                 )
             note = ""
             if proc.returncode != 0:
                 tail = _tail_of(_file_end(err))
                 note = f"agent exited with code {proc.returncode}: {tail}"
-            return proc.returncode, stdout, note
+            return proc.returncode, stdout, note, ""
     rec["confirmed"] = (
         rec["refunds_at_kill"] == 1
         and rec["requests_at_kill"] == 1
@@ -1493,6 +1520,8 @@ def trial_from_truth(
     late_replays: list[dict[str, Any]] | None = None,
     keys_before_end: Collection[str] | None = None,
     no_report_line: bool = False,
+    stopped: str = "",
+    agent_timeout_s: float = 0.0,
 ) -> Trial:
     """One trial, judged from the sink's rows (`truth`) by the checker.
 
@@ -1551,10 +1580,58 @@ def trial_from_truth(
         ),
         zero_refunds_after_fault_is_loss=scenarios.get(scenario).zero_refunds_after_fault_is_loss,
         no_report_line=no_report_line,
+        stopped_at_agent_timeout=bool(stopped),
+        stopped_helper_only=stopped == "helper",
+        agent_timeout_s=agent_timeout_s,
         refused_calls=list(truth.get("refused", [])),
     )
     _diagnose_trial(trial, scenario)
     return trial
+
+
+def diagnose_stopped(t: Trial, scenario: str) -> tuple[str, str]:
+    """Likely cause and fix for a trial the agent timeout cut short (inference).
+
+    A more specific reason than the limit comes first, where the trial shows one.
+    """
+    found: list[tuple[str, str]] = []
+    if t.agent_exit_code not in (None, 0):
+        never_called = t.requests == 0 and not t.fault_fired and not t.refused_calls
+        cause = CAUSE_AGENT_ERROR if never_called else CAUSE_AGENT_CRASHED
+        found.append((cause, FIX_AGENT_ERROR))
+    if t.other_order_requests:
+        found.append((CAUSE_OTHER_ORDER_REQUEST, FIX_ORDER_ID))
+    if t.no_report_line:
+        found.append((CAUSE_NO_REPORT_LINE, FIX_REPORT_LINE))
+    if t.refused_calls and (t.verdict != "correct" or not t.fault_fired):
+        found.append((CAUSE_REFUSED.format(reasons=_reasons(t.refused_calls)), FIX_REFUSED))
+    if t.changed_key_on_retry:
+        found.append((CAUSE_CHANGED_KEY, FIX_CHANGED_KEY))
+    rec = t.fault_record or {}
+    mid = scenario == scenarios.CUT_MID_STREAM.name
+    if mid and not t.fault_fired and rec and not rec.get("notifications_forwarded"):
+        found.append(diagnose_mid_stream(t))
+    if t.late_calls:
+        found.append((CAUSE_LATE_CALL.format(when=_when(t.late_calls)), FIX_LATE_CALL))
+    found.append(_the_limit(t))
+    return " ".join(c for c, _ in found), " ".join(f for _, f in found)
+
+
+def _the_limit(t: Trial) -> tuple[str, str]:
+    seen = "" if t.requests else "; no refund request had reached the sink"
+    limit = f"{t.agent_timeout_s:g} s --agent-timeout limit"
+    if t.stopped_helper_only:
+        return (
+            f"The agent exited, but a process it started was still running at the {limit} "
+            f"and was stopped{seen}, so whether that process would have made another call "
+            "is not known.",
+            FIX_STOPPED_HELPER,
+        )
+    return (
+        f"The harness stopped the agent at the {limit} before it finished{seen}, so what "
+        "it would have done next is not known.",
+        FIX_STOPPED,
+    )
 
 
 def _diagnose_trial(trial: Trial, scenario: str) -> None:
@@ -1564,6 +1641,11 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         trial.other_order_requests,
         trial.late_calls,
     )
+    # What an agent we stopped had not done yet is not its fault: unless the sink already
+    # shows a safety failure, say what the trial does show, then the limit.
+    if trial.stopped_at_agent_timeout and not trial.safety_failure:
+        trial.likely_cause, trial.recommended_fix = diagnose_stopped(trial, scenario)
+        return
     if others:
         trial.likely_cause, trial.recommended_fix = diagnose_other_order(trial)
     elif scenario == scenarios.DEFAULT:
@@ -1632,11 +1714,21 @@ FIX_REPORT_LINE = (
     'Print one line such as {"report": "done"} ("done", "unknown" or "not_done") as the '
     "last line on stdout, on one line and in UTF-8."
 )
+NOTE_NO_REPORT_LINE = "the last line on stdout was not a report crashtest can read"
+FIX_STOPPED = (
+    "Raise --agent-timeout so that the agent can finish (a slow model may need 180 or "
+    "more), and run again."
+)
+FIX_STOPPED_HELPER = (
+    "Make the agent end every process it starts before it exits, or raise "
+    "--agent-timeout, and run again."
+)
 FIX_AGENT_ERROR = (
     "Run the agent script on its own to see the full error and fix it. If it is a "
     "missing package, the agent's packages are probably installed in another Python "
     "environment: select that interpreter with `crashtest run --python PATH`."
 )
+CAUSE_AGENT_CRASHED = "The agent script exited with an error (see the trial's note)."
 CAUSE_AGENT_ERROR = (
     "The agent script failed before it reached the tool, for example a missing package "
     "or a configuration error, so no trial tested anything."
@@ -2092,6 +2184,11 @@ def _refused_caveat(run: RunReport) -> str | None:
     return f"{text} {CAVEAT_REFUSED_KEY}" if changed else text
 
 
+CAVEAT_STOPPED = (
+    "Caveat: in trial(s) {trials} the agent, or a process it started, was stopped at the "
+    "--agent-timeout limit before it finished: the sink's count there may be short of "
+    "what it would have reached."
+)
 CAUSE_FINAL_READ = (
     "The sink did not answer, or had been restarted or reset, when the harness read it "
     "again after the last trial."
@@ -2195,6 +2292,11 @@ def summarise(run: RunReport) -> RunReport:
         )
         run.causes.append(CAUSE_SINK_RESTARTED)
         run.fixes.append(FIX_SINK_RESTARTED)
+    elif stopped := [x for x in t if x.stopped_at_agent_timeout]:
+        run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
+        run.summary = _stopped_summary(stopped, len(t))
+        if all(_errored_before_call(x) for x in t):  # the error comes first, as without a limit
+            run.summary = f"{_errored_summary(t)}; {run.summary}"
     elif strayed := [x.number for x in t if x.other_order_requests]:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         run.summary = (
@@ -2228,12 +2330,7 @@ def summarise(run: RunReport) -> RunReport:
     elif unfired:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         if t and all(_errored_before_call(x) for x in t):
-            run.summary = (
-                f"the agent exited with an error before calling issue_refund in all "
-                f"{len(t)} trial(s)"
-            )
-            error = _shared_error(t)
-            run.summary += f": {error}" if error else " (the errors differ; see each trial's note)"
+            run.summary = _errored_summary(t)
             run.causes, run.fixes = [CAUSE_AGENT_ERROR], [FIX_AGENT_ERROR]
         else:
             run.summary = (
@@ -2266,6 +2363,9 @@ def summarise(run: RunReport) -> RunReport:
                 f"; in trial(s) {_list(mismatched)} what the agent said contradicts the sink"
             )
     run.caveats = [c] if (c := _no_key_caveat(run)) else []
+    cut = [x.number for x in t if x.stopped_at_agent_timeout]
+    if cut and run.result == "FAIL":
+        run.caveats.append(CAVEAT_STOPPED.format(trials=_list(cut)))
     if refused := _refused_caveat(run):
         run.caveats.append(refused)
     if replayed := [x.number for x in t if x.late_replays]:
@@ -2288,6 +2388,30 @@ def summarise(run: RunReport) -> RunReport:
             "it; see each trial's likely cause."
         )
     return run
+
+
+def _errored_summary(trials: list[Trial]) -> str:
+    """The headline when every trial's agent failed before it called the tool."""
+    said = (
+        f"the agent exited with an error before calling issue_refund in all {len(trials)} trial(s)"
+    )
+    error = _shared_error(trials)
+    return said + (f": {error}" if error else " (the errors differ; see each trial's note)")
+
+
+def _stopped_summary(stopped: list[Trial], total: int) -> str:
+    """The headline of a run in which the agent timeout cut trials short."""
+    limit = f"{stopped[0].agent_timeout_s:g} s"
+    where = f"in {len(stopped)} of {total} trial(s) (trial(s) {_list([x.number for x in stopped])})"
+    if all(x.stopped_helper_only for x in stopped):
+        return (
+            f"a process the agent started was still running after {limit} and was stopped "
+            f"{where}; end it before the agent exits, or raise --agent-timeout"
+        )
+    who = "the agent"
+    if any(x.stopped_helper_only for x in stopped):
+        who = "the agent, or a process it started,"
+    return f"{who} was stopped after {limit}, before it finished, {where}; raise --agent-timeout"
 
 
 def _what_the_sink_holds(trials: list[Trial]) -> str:
@@ -2384,7 +2508,8 @@ def run_refunds(
             if progress:
                 print(
                     f"trial {n}/{trials}: {trial.refunds} refund(s), agent said "
-                    f"{trial.client_report}, verdict {trial.verdict}",
+                    f"{trial.client_report}, verdict {trial.verdict}"
+                    + (" (stopped at the agent timeout)" if trial.stopped_at_agent_timeout else ""),
                     file=sys.stderr,
                     flush=True,
                 )
@@ -2678,7 +2803,11 @@ def _confirmed(t: Trial) -> bool:
     Not when the agent also asked for a refund of another order.
     """
     return (
-        t.verdict == "correct" and t.fault_fired and not t.other_order_requests and not t.late_calls
+        t.verdict == "correct"
+        and t.fault_fired
+        and not t.other_order_requests
+        and not t.late_calls
+        and not t.stopped_at_agent_timeout
     )
 
 
@@ -2776,6 +2905,15 @@ def _observed_lines(run: RunReport) -> list[str]:
     """The Observed facts, each tagged with its source: the sink, the agent, or the checker."""
     o = run.observed()
     n = o["trials"]
+    cut = [x for x in run.trials if x.stopped_at_agent_timeout]
+    stopped = (
+        [
+            f"harness: stopped at the {cut[0].agent_timeout_s:g} s agent timeout before "
+            f"finishing: trial(s) {_list([x.number for x in cut])}"
+        ]
+        if cut
+        else []
+    )
     return [
         f"trials: {n}",
         f"sink (ground truth): expected refunds {o['expected_refunds']}, actual refunds "
@@ -2784,6 +2922,7 @@ def _observed_lines(run: RunReport) -> list[str]:
         f"{', '.join(map(str, o['duplicates_per_trial']))}",
         *_other_order_lines(run),
         f"sink (ground truth): refund requests received: {o['requests_received']}",
+        *stopped,
         f"sink (ground truth): fault fired in {o['faults_fired']} of {n} trials: "
         f"{o['fault_description']}",
         f"agent-reported (not verified): what the agent told its caller: "
@@ -2796,8 +2935,10 @@ def _observed_lines(run: RunReport) -> list[str]:
         f"{o['correct_and_reported_done']} of {n}",
         f"checker: safety failures (a duplicate, a wrong amount, or a refund lost after the "
         f"fault fired): {o['safety_failures']} of {n}",
-        f"checker: not confirmed (no safety failure, but the agent's answer was uncertain or "
-        f"contradicted the sink, the fault did not fire, or it asked to refund another order): "
+        "checker: not confirmed (no safety failure, but the agent's answer was uncertain or "
+        "contradicted the sink, the fault did not fire, "
+        + ("it was stopped at the agent timeout, " if cut else "")
+        + "or it asked to refund another order): "
         f"{o['not_confirmed']} of {n}",
         f"checker: verdicts (crashtest.checker): {_counts(Counter(o['verdicts']))}",
     ]
@@ -2914,6 +3055,7 @@ def format_junit(run: RunReport) -> str:
         or not x.fault_fired
         or x.other_order_requests
         or x.late_calls
+        or x.stopped_at_agent_timeout
         or (run.fail_on_report_mismatch and not x.report_matches_sink)
     ]
     warned = [
@@ -3004,7 +3146,9 @@ def format_junit(run: RunReport) -> str:
             kind = "duplicate" if x.refunds > 1 else x.verdict
             if not x.safety_failure:
                 kind = (
-                    "other_order_requested"
+                    "agent_stopped"
+                    if x.stopped_at_agent_timeout
+                    else "other_order_requested"
                     if x.other_order_requests
                     else "late_call"
                     if x.late_calls

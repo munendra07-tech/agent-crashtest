@@ -1,7 +1,10 @@
 """Claim a fresh test order before sending one refund request.
 
 Workers share a SQLite file across restarts. Point REFUND_CLAIMS_DB at a
-different file for each test shop. Each order has one fixed refund amount.
+different file for each test shop. Each order has one fixed refund amount. Claims are
+kept in ~/.crashtest/claims.db unless REFUND_CLAIMS_DB is set; an order that is already
+claimed is only looked up, so a used order ID on a new shop gives "unknown" and nothing
+is sent.
 """
 
 from __future__ import annotations

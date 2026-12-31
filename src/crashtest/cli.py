@@ -935,7 +935,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Start the stack, arm the lost-response fault for a fresh order per trial, run "
             "the agent once per order, and report. Exit codes: 0 PASS; 1 a duplicate or lost "
             "refund; 2 an environment or configuration error; 3 the fault could not be "
-            "confirmed. A report that contradicts a correct sink is shown but exits 0 unless "
+            "confirmed, or the agent was stopped at --agent-timeout. A report that "
+            "contradicts a correct sink is shown but exits 0 unless "
             "--fail-on-report-mismatch is given (then 1)."
         ),
     )
@@ -982,7 +983,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=60.0,
         help="seconds the agent process may run in one trial before it is stopped "
-        "(default 60); raise it for a slow agent, such as one on a local model",
+        "(default 60); raise it for a slow agent, such as one on a local model. A trial "
+        "stopped by it is INCONCLUSIVE, unless the sink already shows a safety failure",
     )
     run.add_argument(
         "--fault-delay",

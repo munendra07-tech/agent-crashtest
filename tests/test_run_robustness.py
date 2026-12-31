@@ -204,11 +204,13 @@ def test_a_hung_agent_with_a_helper_is_stopped_on_time(tmp_path):
     bystander = subprocess.Popen([sys.executable, "-c", HELPER])
     try:
         start = time.monotonic()
-        code, stdout, note = rr._run_agent(_helper_agent(tmp_path, "time.sleep(60)\n"), 3.0)
+        code, stdout, note, stopped = rr._run_agent(
+            _helper_agent(tmp_path, "time.sleep(60)\n"), 3.0
+        )
         took = time.monotonic() - start
         assert took < 12, f"a 3 s agent timeout took {took:.1f} s"
         assert (code, stdout) == (None, "")  # a hung agent reported nothing to its caller
-        assert "did not finish within 3 s" in note
+        assert "did not finish within 3 s" in note and stopped == "agent"
         assert "progress so far" in note  # what it had printed is kept
         time.sleep(0.5)
         assert not _alive(int((tmp_path / "pid").read_text()))
@@ -220,12 +222,12 @@ def test_a_hung_agent_with_a_helper_is_stopped_on_time(tmp_path):
 
 def test_a_finished_agent_whose_helper_stays_is_not_waited_for_beyond_the_timeout(tmp_path):
     start = time.monotonic()
-    code, stdout, note = rr._run_agent(_helper_agent(tmp_path, ""), 3.0)
+    code, stdout, note, stopped = rr._run_agent(_helper_agent(tmp_path, ""), 3.0)
     took = time.monotonic() - start
     assert took < 12, f"a 3 s agent timeout took {took:.1f} s"
     assert code == 0
     assert rr._client_report(stdout) == "done"
-    assert "kept its output open" in note
+    assert "kept its output open" in note and stopped == "helper"
     time.sleep(0.5)
     assert not _alive(int((tmp_path / "pid").read_text()))
 
@@ -236,7 +238,7 @@ def test_a_large_output_is_read_while_the_agent_runs(tmp_path):
         "import json\nprint('x' * 3_000_000)\nprint(json.dumps({'report': 'done'}))\n",
         encoding="utf-8",
     )
-    code, stdout, note = rr._run_agent([sys.executable, str(path)], 30.0)
+    code, stdout, note, _ = rr._run_agent([sys.executable, str(path)], 30.0)
     assert (code, rr._client_report(stdout), note) == (0, "done", "")
 
 
@@ -249,7 +251,7 @@ def test_a_hung_agent_that_prints_without_end_is_stopped_on_time(tmp_path):
         encoding="utf-8",
     )
     start = time.monotonic()
-    code, _, note = rr._run_agent([sys.executable, str(path)], 3.0)
+    code, _, note, _ = rr._run_agent([sys.executable, str(path)], 3.0)
     took = time.monotonic() - start
     assert took < 10, f"a 3 s agent timeout took {took:.1f} s"
     assert code is None and "step working on the refund" in note
@@ -466,7 +468,7 @@ def test_junit_is_valid_for_an_agent_that_prints_colours_and_nul(tmp_path):
         "import sys\nsys.stderr.write('\\x1b[31mboom\\x1b[0m \\x00 \\x07')\nsys.exit(1)\n",
         encoding="utf-8",
     )
-    _, _, note = rr._run_agent([sys.executable, str(path)], 30.0)
+    _, _, note, _ = rr._run_agent([sys.executable, str(path)], 30.0)
     assert "boom" in note and "\x1b" not in note
     failed = _trial(agent_note=note, agent_exit_code=1, fault_fired=False, requests=0)
     suite = ET.fromstring(rr.format_junit(_report(failed)))
@@ -481,7 +483,7 @@ def test_a_secret_split_by_an_escape_sequence_is_still_redacted(tmp_path):
     path.write_text(
         f"import sys\nsys.stderr.write({'key ' + coloured!r})\nsys.exit(1)\n", encoding="utf-8"
     )
-    _, _, note = rr._run_agent([sys.executable, str(path)], 30.0)
+    _, _, note, _ = rr._run_agent([sys.executable, str(path)], 30.0)
     assert "***" in note
     assert secret not in note and secret[9:] not in note
 
