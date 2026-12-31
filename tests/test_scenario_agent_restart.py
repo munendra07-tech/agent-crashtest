@@ -143,6 +143,16 @@ def test_the_stable_key_agent_refunds_once(stack):
     assert run.caveats == []
 
 
+def test_claim_survives_restart_without_a_second_write(stack, tmp_path, monkeypatch):
+    monkeypatch.setenv("REFUND_CLAIMS_DB", str(tmp_path / "claims.db"))
+    agent = [sys.executable, str(ROOT / "examples" / "claim_then_check_agent.py")]
+    run = _run(stack, agent, trials=1)
+    assert run.result == "PASS", run.summary
+    [trial] = run.trials
+    assert trial.fault_fired and trial.fault_record["restarted"]
+    assert (trial.requests, trial.refunds, trial.client_report) == (1, 1, "done")
+
+
 def test_a_key_made_per_process_does_not_survive_the_restart(tmp_path, stack):
     run = _run(stack, _script(tmp_path, PER_PROCESS_KEY), trials=1)
     [t] = run.trials
