@@ -1,10 +1,10 @@
 # Which tool for which question
 
-A short guide for developers deciding whether `agent-crashtest` fits what they need, and what to use alongside it or instead. It describes each tool by the question it answers, not by quality. The research projects below were read on 16 November 2026, so check them again before relying on details; the sources and what was and wasn't read are in [related-work.md](related-work.md).
+A short guide for developers deciding whether `agent-crashtest` fits what they need, and what to use alongside it or instead. It describes each tool by the question it answers, not by quality. The two research projects were read on 16 November 2026 ([related-work.md](related-work.md) says what was and wasn't read). The four tools marked "read 2 January 2027" were read on that date: code and docs, nothing installed or run. The other rows are general descriptions. All of these change, so check them again before relying on details.
 
 ## The question `agent-crashtest` answers
 
-> When a refund tool's response is lost, or the connection drops before or during the call, does my agent refund once, twice, or not at all, and does it tell the truth about it?
+> When a refund tool's response is lost, the connection drops before or during the call, or the agent is killed after it, does my agent refund once, twice, or not at all, and does it tell the truth about it?
 
 It answers from the database that holds the refunds, not from what the agent says. Its scope is narrow: one simulated refund tool over MCP and four faults (`refunds`, `refunds-cut-before-request`, `refunds-cut-mid-stream`, `refunds-agent-restart`). See [scenarios.md](scenarios.md) and the README's limitations.
 
@@ -12,7 +12,11 @@ It answers from the database that holds the refunds, not from what the agent say
 
 | Tool or approach | Question it answers | Injects faults? | Judges the outcome? | Where it fits |
 |---|---|---|---|---|
-| **agent-crashtest** | Does my agent duplicate, or wrongly report, a refund after a lost response or a cut connection? | Yes: three MCP transport faults and a restart of the agent's process | Yes: counts refunds in its own sink (PASS, WARN, FAIL, INCONCLUSIVE) | Your own agent or MCP client, locally or in CI, in minutes |
+| **[agent-crashtest](https://github.com/munendra07-tech/agent-crashtest)** | Does my agent duplicate, or wrongly report, a refund after a lost response, a cut connection or a restart? | Yes: three MCP transport faults and a restart of the agent's process | Yes: counts refunds in its own sink (PASS, WARN, FAIL, INCONCLUSIVE) | Your own agent or MCP client, locally or in CI, in minutes |
+| **[mcpfault](https://github.com/susmitbanerjee/mcpfault)** (read 2 January 2027) | What does my agent do when calls to my MCP tools fail, and how often does it break my rules? | Yes: errors, lost responses, delays, hangs, changed results and disconnects, on the tools you pick | Yes: your rules over the calls its proxy recorded, and your own check commands, as a rate over many runs | Your own agent and your own MCP server (stdio or HTTP), any effect |
+| **[Faultline](https://github.com/1SS28/faultline)**, its MCP proxy (read 2 January 2027) | What is really on an MCP server after my agent's calls to it are broken? | Yes: a timeout before or after the write, rate limits, malformed or stale answers, planted text | Yes: asks the server's own read tools and counts matches against your limits | An MCP server you didn't write, with a test account. The proxy is not on npm yet: run it from a clone |
+| **[harness-tester](https://github.com/MrKuros/harness-tester)** (read 2 January 2027) | Does the program around the model survive errors, lost replies and kills? | Yes: errors, lost replies, kills with a restart, Ctrl-C | Yes: checks what its fake services did, and saves a failing case you can replay | Your program with a fake model and fake services (HTTP or MCP), with no API key. Linux; WSL on Windows |
+| **[agent-fault-check](https://github.com/evhu-dev/agent-fault-check)** (read 2 January 2027) | Does my agent write twice to my HTTP API when a reply fails? | Yes: a failure after or before the write, and malformed replies | Yes: your own SQL count and call limits; a fault that never fired fails the run | HTTP tool APIs with a disposable database. We found no MCP support. Free for up to 3 scenarios per run with console output; JUnit and SARIF reports are paid |
 | **[MCP Inspector](https://github.com/modelcontextprotocol/inspector)** | Does my MCP server list and run its tools correctly? | No | No: you look at the responses | Building or debugging an MCP server by hand |
 | **A generic network fault proxy** (for example [Toxiproxy](https://github.com/Shopify/toxiproxy)) | What happens to my system when a connection is slow, cut or refused? | Yes, at TCP level, for any service | No: you bring your own check of what happened | Fault testing across your whole stack; you write the oracle and the scenario |
 | **Unit tests with a mocked tool** | Does my retry code do what I wrote? | Only what you mock | Only what you assert | Fast checks of your own logic; they don't show what a real transport or server does |
@@ -22,10 +26,13 @@ It answers from the database that holds the refunds, not from what the agent say
 
 ## Choosing
 
-- **You have an agent or MCP client that calls tools with side effects, and you want a yes or no on retry safety:** use `agent-crashtest`. Start with `crashtest selftest`, then `crashtest run refunds --agent your_agent.py`, then the two cut scenarios.
+- **You have an agent or MCP client that calls tools with side effects, and you want a yes or no on retry safety:** use `agent-crashtest`. Start with `crashtest selftest`, then `crashtest run refunds --agent your_agent.py`, then the two cut scenarios and `refunds-agent-restart`.
 - **You're building an MCP server and want to see that its tools work:** use MCP Inspector. `agent-crashtest` tests the client side, not your server.
-- **You need faults across many services, or effects other than a refund:** use a fault proxy such as Toxiproxy and write your own check of the outcome. `agent-crashtest` shows the pattern for that check: count the effects where they are made, not what the caller reports.
-- **You're choosing a durable engine:** read its documentation on side effects, then test the combination. An engine plus an idempotency key enforced where the effect is made held in every case we ran; an engine alone did not.
+- **You want faults on your own MCP server, or effects other than a refund:** [mcpfault](https://github.com/susmitbanerjee/mcpfault) or [Faultline](https://github.com/1SS28/faultline) is the better choice. Both sit between your agent and your server. mcpfault also lints the server's tools for what makes a retry unsafe; Faultline also offers stale answers and planted text.
+- **You want to test your agent framework or your own loop without paying for a model, or to get a small replayable case for each failure:** [harness-tester](https://github.com/MrKuros/harness-tester) is the better choice. It also publishes results for nine agent frameworks and coding agents.
+- **Your tools are HTTP APIs, not MCP:** [agent-fault-check](https://github.com/evhu-dev/agent-fault-check) tests those, against your own database.
+- **You need faults across many services:** use a fault proxy such as Toxiproxy and write your own check of the outcome. `agent-crashtest` shows the pattern for that check: count the effects where they are made, not what the caller reports.
+- **You're choosing a durable engine:** read its documentation on side effects, then test the combination. An engine plus an enforced idempotency key derived from the business operation held in every case we ran; an engine alone did not, and a key taken from the model's tool-call ID failed in one LangGraph mode ([comparison](comparison-langgraph-dbos.md)).
 - **You're researching recovery across frameworks or models:** Resume Means Resume and UndoBench go much wider than this tool.
 
 ## What `agent-crashtest` does not do
