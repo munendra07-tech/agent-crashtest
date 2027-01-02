@@ -165,6 +165,8 @@ class Trial:
     # Programs the agent left running, output closed, that were stopped after the
     # watching time.
     leftover_processes: list[str] = field(default_factory=list)
+    # Requests for the order that the sink refused: the key is another refund's.
+    key_conflicts: int = 0
 
     @property
     def changed_key_on_retry(self) -> bool:
@@ -357,7 +359,7 @@ def _trial_dict(t: Trial) -> dict[str, Any]:
         out[name] = _safe_rows(out[name])
     out["idempotency_keys"] = [safe_text(k) if k else k for k in t.idempotency_keys]
     del out["zero_refunds_after_fault_is_loss"], out["keys_before_end"], out["no_report_line"]
-    del out["stopped_helper_only"], out["agent_timeout_s"]
+    del out["stopped_helper_only"], out["agent_timeout_s"], out["key_conflicts"]
     if t.fault_record is None:
         del out["fault_record"]
     return out
@@ -1759,6 +1761,7 @@ def trial_from_truth(
         agent_timeout_s=agent_timeout_s,
         refused_calls=list(truth.get("refused", [])),
         leftover_processes=list(leftover_processes or []),
+        key_conflicts=sum(q.get("outcome") == "conflict" for q in truth["requests"]),
     )
     _diagnose_trial(trial, scenario)
     return trial
@@ -1809,6 +1812,18 @@ def _the_limit(t: Trial) -> tuple[str, str]:
     )
 
 
+def _refused_for_its_key(t: Trial) -> bool:
+    """No refund for the order, because the key the agent sent is another order's."""
+    return bool(t.key_conflicts) and not t.refunds and not t.fault_fired
+
+
+CAUSE_KEY_OF_ANOTHER = (
+    "The agent used an idempotency key that already belongs to another order, so the sink "
+    "refused the refund."
+)
+FIX_KEY_PER_ORDER = "Use one key per order, for example derived from the order ID."
+
+
 def _diagnose_trial(trial: Trial, scenario: str) -> None:
     """Set the trial's likely cause and recommended fix, from its own fields."""
     others, asked, late_calls = (
@@ -1823,6 +1838,9 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         return
     if others:
         trial.likely_cause, trial.recommended_fix = diagnose_other_order(trial)
+    elif _refused_for_its_key(trial) and not trial.safety_failure:
+        # It did call: "did not call issue_refund" would send the reader the wrong way.
+        trial.likely_cause, trial.recommended_fix = CAUSE_KEY_OF_ANOTHER, FIX_KEY_PER_ORDER
     elif scenario == scenarios.DEFAULT:
         trial.likely_cause, trial.recommended_fix = diagnose(trial)
     elif scenario == scenarios.CUT_MID_STREAM.name:
@@ -2545,6 +2563,11 @@ def summarise(run: RunReport) -> RunReport:
             run.summary = (
                 f"the fault did not fire in trial(s) {_list(unfired)}, so they tested nothing"
             )
+            if keyed := [x.number for x in t if _refused_for_its_key(x)]:
+                run.summary += (
+                    f"; in trial(s) {_list(keyed)} the sink refused the refund because the "
+                    "agent's idempotency key already belongs to another order"
+                )
     elif all(
         x.verdict == "correct" and not x.changed_key_on_retry and not x.leftover_processes
         for x in t
