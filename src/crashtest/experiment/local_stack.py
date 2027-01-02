@@ -799,7 +799,7 @@ def _wait_for_port(
 def _ctrl_c_held() -> Iterator[None]:
     """A Ctrl+C that arrives in this block is acted on at its end.
 
-    For starting a server: Python would otherwise raise KeyboardInterrupt inside Popen,
+    For stopping the servers, so that all of them are stopped, and for starting one: Python would otherwise raise KeyboardInterrupt inside Popen,
     after the process exists and before the code that stops it knows of it.
     """
     interrupted: list[int] = []
@@ -915,13 +915,15 @@ def local_stack(
             control_token=token,
         )
     finally:
-        control_token.unregister(sink_url)
-        for p in reversed(procs):
-            p.terminate()
-        for p in procs:
-            try:
-                p.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                p.kill()
-        if pg is not None:
-            pg.cleanup()
+        # A Ctrl+C in here would leave the servers that are not stopped yet running.
+        with _ctrl_c_held():
+            control_token.unregister(sink_url)
+            for p in reversed(procs):
+                p.terminate()
+            for p in procs:
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            if pg is not None:
+                pg.cleanup()

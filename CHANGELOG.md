@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: Ctrl+C while the servers were being stopped could leave one running** (the sink, a refund server or the bundled PostgreSQL). It is now acted on once all of them are stopped.
 - **Fix: a retry with a changed key that the refund server refused after its trial had ended was a plain PASS** in `crashtest run`: a refused call makes no row in the sink, so nothing had the trial judged again. Refused calls that arrive while the run still watches the sink now count as they do during the trial, so such an agent is a WARN (exit code 0).
 - **Fix: in the GitHub Action, only the exact text `true` of `fail-on-duplicate-effect` failed the step:** `True`, `TRUE`, `yes`, an empty value or a typo switched the gate off, so a duplicate refund gave a warning and a green step. The input now takes `true`, `True`, `TRUE`, `false`, `False` and `FALSE`; any other value fails the step with exit code 2 before a scenario runs.
 - Docs: [which tool for which question](docs/compare.md) now lists mcpfault, Faultline, harness-tester and agent-fault-check, and says when each is the better choice. The UndoBench and MCP Inspector rows are corrected. The README's line on what the tool does is reworded.

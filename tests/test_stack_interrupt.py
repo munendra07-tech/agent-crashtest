@@ -47,3 +47,31 @@ def test_ctrl_c_as_a_server_starts_leaves_it_stopped(database_url, monkeypatch, 
     finally:
         for p in started:
             p.kill()
+
+
+def test_ctrl_c_during_the_clean_up_still_stops_every_server(database_url, monkeypatch):
+    """A second Ctrl+C, as the first server is being stopped: the other was left running."""
+    started: list[subprocess.Popen] = []
+    interrupted: list[bool] = []
+
+    class Interrupted(subprocess.Popen):
+        def __init__(self, args, *a, **k):
+            super().__init__(args, *a, **k)
+            started.append(self)
+
+        def terminate(self):
+            super().terminate()
+            if not interrupted:
+                interrupted.append(True)
+                signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(ls.subprocess, "Popen", Interrupted)
+    try:
+        with pytest.raises(KeyboardInterrupt), ls.local_stack(database_url=database_url):
+            pass
+        assert interrupted and len(started) >= 2
+        for server in started:
+            server.wait(timeout=15)  # TimeoutExpired: it was left running
+    finally:
+        for p in started:
+            p.kill()
