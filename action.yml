@@ -43,7 +43,8 @@ inputs:
       "true" fails the step when the sink holds a duplicate (or lost) refund. With
       "false" the report is still written and the step passes. Environment errors and
       an INCONCLUSIVE run (an unconfirmed fault, or an agent stopped at agent-timeout)
-      always fail it.
+      always fail it. Only true, True, TRUE, false, False and FALSE are accepted; any
+      other value, an empty one included, fails the step before a scenario runs.
     required: false
     default: "true"
   agent-timeout:
@@ -111,6 +112,12 @@ runs:
         if ! [[ "$AGENT_TIMEOUT" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] || [[ "$AGENT_TIMEOUT" =~ ^[0.]+$ ]]; then
           echo "::error title=agent-crashtest::agent-timeout must be a positive number of seconds"; exit 2
         fi
+        # GitHub's own spellings of a boolean. Anything else is refused: it must not switch the
+        # gate off. The value is not echoed.
+        case "$FAIL_ON_DUPLICATE" in
+          true|True|TRUE|false|False|FALSE) ;;
+          *) echo "::error title=agent-crashtest::fail-on-duplicate-effect must be true or false"; exit 2 ;;
+        esac
         junits=""; codes=""; results=""; ran=""; rows=""
         for s in $scenarios; do
           if [ "$s" = refunds ]; then junit="${GITHUB_WORKSPACE}/crashtest-junit.xml"
@@ -156,13 +163,18 @@ runs:
         case "$code" in
           0) ;;
           1)
-            if [ "$FAIL_ON_DUPLICATE" = "true" ]; then
-              echo "::error title=agent-crashtest::duplicate or lost refund (see the report above)"
-              exit 1
-            fi
+            case "$FAIL_ON_DUPLICATE" in
+              true|True|TRUE)
+                echo "::error title=agent-crashtest::duplicate or lost refund (see the report above)"
+                exit 1 ;;
+            esac
             echo "::warning title=agent-crashtest::duplicate or lost refund (fail-on-duplicate-effect is off)"
             ;;
           3)
+            if [ "$result" = FAIL ]; then
+              echo "::error title=agent-crashtest::duplicate or lost refund in one scenario, and INCONCLUSIVE in another (see the report above)"
+              exit 3
+            fi
             echo "::error title=agent-crashtest::INCONCLUSIVE: no result, for example because the fault was not confirmed, the agent was stopped at its timeout (the agent-timeout input), or the sink could not be read after the last trial (see the report above)"
             exit 3
             ;;

@@ -38,6 +38,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 import time
 import traceback
@@ -728,6 +729,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "--client-timeout must be shorter than --fault-delay, or no response is lost"
             )
         agent_path = rr.resolve_agent(args.agent)
+        if args.python and not shutil.which(args.python):
+            raise rr.SetupError(f"--python: no Python to run at {args.python}")
         agent_cmd = [args.python or sys.executable, str(agent_path)]
         with ExitStack() as cleanup:
             stack = _start_stack(args.data_dir, cleanup, (spec.transport,), args.database_url)
@@ -998,7 +1001,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="seconds to keep watching the sink after the last trial, to catch a refund "
         "that arrives late (default 10; 0 reads it once more and does not wait). A run that "
-        "has already failed does not wait. A refund later than that is not caught",
+        "has already failed does not wait, except for a process the agent left running, which is "
+        "waited for up to this long (at least 1 s) and then stopped. A refund later than that "
+        "is not caught",
     )
     run.add_argument("--amount-cents", type=int, default=DEFAULT_AMOUNT_CENTS)
     run.add_argument(

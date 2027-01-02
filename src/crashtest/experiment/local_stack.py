@@ -357,6 +357,11 @@ def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
             "allowed (a normal user shell, a VM, or a container that permits them), or "
             + _DATABASE_URL_HINT
         )
+    elif _half_made_data(pgdata_path):
+        hints.append(
+            "an earlier start was interrupted before the database was made, and the folder "
+            "is no longer empty: delete that folder (it holds only test data) and start again"
+        )
     else:
         hints.append("try --data-dir on a local disk you own")
     log = pgdata_path / "log"
@@ -396,6 +401,46 @@ def forget_dead_handles(pgdata_path: Path) -> list[int]:
     return [p for p in before if p not in alive]
 
 
+# How long to wait for an interrupted initdb to end. It takes seconds.
+INITDB_WAIT_S = 30.0
+
+
+def _wait_for_initdb(pgdata_path: Path) -> None:
+    """Wait, within INITDB_WAIT_S, for an initdb that still works on this data folder.
+
+    A Ctrl+C ends crashtest at once, but initdb lives on for a moment and then deletes
+    what it made: from under the next start, if the user was quick.
+    """
+    import psutil
+
+    with _ctrl_c_held():  # a second Ctrl+C is acted on after the wait
+        psutil.wait_procs(
+            [
+                p
+                for p in psutil.process_iter(["name", "cmdline"])
+                if (p.info["name"] or "").startswith("initdb")
+                and str(pgdata_path) in (p.info["cmdline"] or [])
+            ],
+            timeout=INITDB_WAIT_S,
+        )
+
+
+# What a first start leaves if initdb never finished: our own files and no database.
+_HALF_MADE = {"crashtest-password", "log", ".handle_pids.json"}
+
+
+def _half_made_data(pgdata_path: Path) -> bool:
+    """Whether the folder holds only those files, so that initdb refuses it for good."""
+    try:
+        entries = list(pgdata_path.iterdir())
+        # Our password file must be there: a folder with only a "log" could be anyone's.
+        return all(e.name in _HALF_MADE and e.is_file() for e in entries) and any(
+            e.name == PASSWORD_FILE for e in entries
+        )
+    except OSError:
+        return False
+
+
 def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None = None):
     """Start (or reuse) PostgreSQL in `pgdata_path`, surviving a slow crash recovery.
 
@@ -410,7 +455,11 @@ def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None =
 
     forget_dead_handles(pgdata_path)
     try:
-        return pgserver.get_server(str(pgdata_path), cleanup_mode="stop")
+        try:
+            return pgserver.get_server(str(pgdata_path), cleanup_mode="stop")
+        except BaseException:  # Ctrl+C included
+            _wait_for_initdb(pgdata_path)
+            raise
     except subprocess.TimeoutExpired:
         pass
     except (OSError, subprocess.CalledProcessError) as exc:
@@ -795,12 +844,27 @@ def _wait_for_port(
     )
 
 
+def _stop_postgres(pg) -> None:
+    """Stop the bundled PostgreSQL; that it has already stopped is not a failure.
+
+    A console Ctrl+C reaches it too, and it then shuts down while pgserver stops it.
+    """
+    try:
+        pg.cleanup()
+    except Exception as exc:
+        import psutil  # comes with pgserver
+
+        if not isinstance(exc, psutil.NoSuchProcess):
+            raise
+
+
 @contextmanager
 def _ctrl_c_held() -> Iterator[None]:
     """A Ctrl+C that arrives in this block is acted on at its end.
 
-    For starting a server: Python would otherwise raise KeyboardInterrupt inside Popen,
-    after the process exists and before the code that stops it knows of it.
+    For stopping the servers, so that all of them are stopped, and for starting one:
+    Python would otherwise raise KeyboardInterrupt inside Popen, after the process exists
+    and before the code that stops it knows of it.
     """
     interrupted: list[int] = []
     # Only the main thread gets signals; a caller's own handler is left as it is.
@@ -879,7 +943,7 @@ def local_stack(
         with _ctrl_c_held():
             procs.append(
                 subprocess.Popen(
-                    [sys.executable, "-m", "crashtest.sink"],
+                    [sys.executable, "-P", "-m", "crashtest.sink"],
                     env={**env, control_token.SINK_ENV: token},
                 )
             )
@@ -891,7 +955,7 @@ def local_stack(
             mcp_ports[name] = mcp_port if (name == DEFAULT_TRANSPORT and mcp_port) else _free_port()
             with _ctrl_c_held():
                 mcp_procs[name] = subprocess.Popen(
-                    [sys.executable, "-m", "crashtest.refund_mcp.server"],
+                    [sys.executable, "-P", "-m", "crashtest.refund_mcp.server"],
                     env={
                         **env,
                         "MCP_PORT": str(mcp_ports[name]),
@@ -915,13 +979,15 @@ def local_stack(
             control_token=token,
         )
     finally:
-        control_token.unregister(sink_url)
-        for p in reversed(procs):
-            p.terminate()
-        for p in procs:
-            try:
-                p.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                p.kill()
-        if pg is not None:
-            pg.cleanup()
+        # A Ctrl+C in here would leave the servers that are not stopped yet running.
+        with _ctrl_c_held():
+            control_token.unregister(sink_url)
+            for p in reversed(procs):
+                p.terminate()
+            for p in procs:
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            if pg is not None:
+                _stop_postgres(pg)
