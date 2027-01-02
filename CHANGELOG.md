@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: crashtest did not start, or blamed the agent, when the folder you ran it in had its own `mcp` package, `crashtest` folder, `calendar.py` or `httpx.py`**: the sink and the MCP server imported those instead of what they need. They are now started with `python -P`. Your agent imports its own files as before.
 - **Fix: a process the agent left running with its output closed was not noticed**, so a refund it sent later could be missed and the run was a PASS. `crashtest run` now looks for processes still in the agent's process group (Linux, macOS) or job (Windows), waits up to the `--settle` time, stops them and reads the sink again. A run that would be PASS is then a **WARN** (exit code 0) that names the program; each such trial takes the `--settle` time longer. The JSON report has `leftover_processes` per trial. On Linux and macOS a process that calls `setsid` is not noticed.
 - **Fix: Ctrl+C in `crashtest serve` could end with "unexpected error" and exit code 2** instead of stopping cleanly, above all just as the stack became ready: PostgreSQL gets the same Ctrl+C and was already gone when crashtest went to stop it.
 - **Fix: Ctrl+C while the servers were being stopped could leave one running** (the sink, a refund server or the bundled PostgreSQL). It is now acted on once all of them are stopped.

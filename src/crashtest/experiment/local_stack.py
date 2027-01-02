@@ -894,7 +894,7 @@ def local_stack(
         with _ctrl_c_held():
             procs.append(
                 subprocess.Popen(
-                    [sys.executable, "-m", "crashtest.sink"],
+                    [sys.executable, "-P", "-m", "crashtest.sink"],
                     env={**env, control_token.SINK_ENV: token},
                 )
             )
@@ -906,7 +906,7 @@ def local_stack(
             mcp_ports[name] = mcp_port if (name == DEFAULT_TRANSPORT and mcp_port) else _free_port()
             with _ctrl_c_held():
                 mcp_procs[name] = subprocess.Popen(
-                    [sys.executable, "-m", "crashtest.refund_mcp.server"],
+                    [sys.executable, "-P", "-m", "crashtest.refund_mcp.server"],
                     env={
                         **env,
                         "MCP_PORT": str(mcp_ports[name]),

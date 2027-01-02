@@ -92,3 +92,18 @@ def test_ctrl_c_still_stops_the_stack_when_postgresql_has_already_exited(
     monkeypatch.setattr(ls, "secure_postgres", lambda *a, **k: database_url)
     with pytest.raises(KeyboardInterrupt), ls.local_stack(tmp_path):
         raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize(
+    "theirs", ["mcp/__init__.py", "crashtest/__init__.py", "calendar.py", "httpx.py"]
+)
+def test_the_servers_do_not_import_the_users_own_files(
+    database_url, monkeypatch, tmp_path, theirs
+):
+    """`python -m` searches the current folder first, so these hid what the servers need."""
+    path = tmp_path / theirs
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("raise ImportError('the user file was imported')\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with ls.local_stack(database_url=database_url) as running:
+        assert running.sink_url and running.mcp_url
