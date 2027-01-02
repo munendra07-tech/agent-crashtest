@@ -12,7 +12,7 @@
 
 Agents call tools that move money, send email and write records. When a response is lost or a connection drops mid-call, something usually retries, and the effect can happen twice, or the agent gives up on a refund that never happened. `agent-crashtest` gives your agent a fake refund tool over MCP, breaks the call on purpose, and counts how many refunds actually happened. You get a PASS/FAIL report that says what was observed, the likely cause and how to fix it.
 
-**Fault injection breaks the call; agent-crashtest also tells you whether the side effect happened 0, 1 or N times.** It counts the refunds in the database where they land, not in the agent's traffic or its own report. It is a pre-production test: it shows how your agent behaves under these faults, and does not make production safe.
+**agent-crashtest breaks your agent's refund call, then counts in its own database whether each refund happened 0, 1 or N times.** The count does not come from the agent's traffic or its own report. It is a pre-production test: it shows how your agent behaves under these faults, and does not make production safe.
 
 **Free guided run:** building an agent whose tool writes, pays, refunds or sends? The maintainer will run agent-crashtest against it with you, free, in about 30 minutes. [Ask here](https://github.com/munendra07-tech/agent-crashtest/discussions/36).
 
@@ -331,7 +331,7 @@ Bug reports, reproductions and "my agent failed and I don't know why" questions 
 
 ## Further reading
 
-- [docs/compare.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/compare.md): which tool for which question: agent-crashtest next to MCP Inspector, fault proxies, durable engines and related research.
+- [docs/compare.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/compare.md): which tool for which question: agent-crashtest next to similar fault-testing tools, MCP Inspector, fault proxies, durable engines and related research.
 - [docs/research.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/research.md): the experiments behind the tool, their results table and related work.
 - [docs/development.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/development.md): running everything from a clone (Windows, Docker, Linux or macOS), the checks and the repository layout.
 - [docs/contract.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/contract.md): what each verdict means. [docs/scenarios.md](https://github.com/munendra07-tech/agent-crashtest/blob/main/docs/scenarios.md): each scenario's ground truth and limits.

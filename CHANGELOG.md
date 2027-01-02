@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Docs: [which tool for which question](docs/compare.md) now lists mcpfault, Faultline, harness-tester and agent-fault-check, and says when each is the better choice. The UndoBench and MCP Inspector rows are corrected. The README's line on what the tool does is reworded.
 - README and [docs/scenarios.md](docs/scenarios.md#considered-and-not-built-a-failing-status-lookup) now say that no scenario makes the status lookup fail.
 - The advice after an honest "unknown" now says that where something in front of the tool stores the first result, a retry with the same key cannot finish the work and only a lookup shows what happened.
 - The PASS caveats for a run without a key at the sink now say that a gateway or proxy in front of the tool may have enforced one, which the harness cannot see. Results and exit codes are unchanged.
