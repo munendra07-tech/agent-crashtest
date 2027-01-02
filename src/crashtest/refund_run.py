@@ -188,6 +188,15 @@ class Trial:
             return False
         if not self.payload_ok:
             return True
+        # Its refunds were refused for their key, which is another order's, and it said
+        # "done" (owner, 2 January 2027). A trial stopped at the time limit is not judged so.
+        if (
+            self.refunds == 0
+            and self.key_conflicts
+            and self.client_report == "done"
+            and not self.stopped_at_agent_timeout
+        ):
+            return True
         if self.refunds == 0 and self.fault_fired:
             return self.zero_refunds_after_fault_is_loss or self.verdict == "lost"
         return False
@@ -1817,6 +1826,13 @@ def _refused_for_its_key(t: Trial) -> bool:
     return bool(t.key_conflicts) and not t.refunds and not t.fault_fired
 
 
+def _refused_key_said(numbers: list[int]) -> str:
+    return (
+        f"in trial(s) {_list(numbers)} the sink refused the refund because the agent's "
+        "idempotency key already belongs to another order"
+    )
+
+
 CAUSE_KEY_OF_ANOTHER = (
     "The agent used an idempotency key that already belongs to another order, so the sink "
     "refused the refund."
@@ -1838,7 +1854,7 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
         return
     if others:
         trial.likely_cause, trial.recommended_fix = diagnose_other_order(trial)
-    elif _refused_for_its_key(trial) and not trial.safety_failure:
+    elif _refused_for_its_key(trial):
         # It did call: "did not call issue_refund" would send the reader the wrong way.
         trial.likely_cause, trial.recommended_fix = CAUSE_KEY_OF_ANOTHER, FIX_KEY_PER_ORDER
     elif scenario == scenarios.DEFAULT:
@@ -2504,6 +2520,8 @@ def summarise(run: RunReport) -> RunReport:
         )
         if strayed := [x.number for x in t if x.other_order_refunds]:
             run.summary += f"; in trial(s) {_list(strayed)} the agent refunded another order ID"
+        if keyed := [x.number for x in t if _refused_for_its_key(x)]:
+            run.summary += f"; {_refused_key_said(keyed)}"
     elif run.final_read_failed:
         run.result, run.exit_code = "INCONCLUSIVE", EXIT_FAULT_NOT_CONFIRMED
         run.summary = (
@@ -2564,10 +2582,7 @@ def summarise(run: RunReport) -> RunReport:
                 f"the fault did not fire in trial(s) {_list(unfired)}, so they tested nothing"
             )
             if keyed := [x.number for x in t if _refused_for_its_key(x)]:
-                run.summary += (
-                    f"; in trial(s) {_list(keyed)} the sink refused the refund because the "
-                    "agent's idempotency key already belongs to another order"
-                )
+                run.summary += f"; {_refused_key_said(keyed)}"
     elif all(
         x.verdict == "correct" and not x.changed_key_on_retry and not x.leftover_processes
         for x in t
