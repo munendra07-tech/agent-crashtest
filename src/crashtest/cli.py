@@ -38,6 +38,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 import time
 import traceback
@@ -728,6 +729,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "--client-timeout must be shorter than --fault-delay, or no response is lost"
             )
         agent_path = rr.resolve_agent(args.agent)
+        if args.python and not shutil.which(args.python):
+            raise rr.SetupError(f"--python: no Python to run at {args.python}")
         agent_cmd = [args.python or sys.executable, str(agent_path)]
         with ExitStack() as cleanup:
             stack = _start_stack(args.data_dir, cleanup, (spec.transport,), args.database_url)
