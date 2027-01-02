@@ -75,3 +75,20 @@ def test_ctrl_c_during_the_clean_up_still_stops_every_server(database_url, monke
     finally:
         for p in started:
             p.kill()
+
+
+def test_ctrl_c_still_stops_the_stack_when_postgresql_has_already_exited(
+    database_url, monkeypatch, tmp_path
+):
+    """A console Ctrl+C reaches PostgreSQL too: stopping it then fails, which ended in exit 2."""
+    psutil = pytest.importorskip("psutil")  # comes with pgserver
+
+    class Gone:
+        def cleanup(self):
+            raise psutil.NoSuchProcess(1, "postgres")
+
+    monkeypatch.setattr(ls, "import_pgserver", lambda: None)
+    monkeypatch.setattr(ls, "_start_postgres", lambda *a, **k: Gone())
+    monkeypatch.setattr(ls, "secure_postgres", lambda *a, **k: database_url)
+    with pytest.raises(KeyboardInterrupt), ls.local_stack(tmp_path):
+        raise KeyboardInterrupt

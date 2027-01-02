@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: Ctrl+C in `crashtest serve` could end with "unexpected error" and exit code 2** instead of stopping cleanly, above all just as the stack became ready: PostgreSQL gets the same Ctrl+C and was already gone when crashtest went to stop it.
 - **Fix: Ctrl+C while the servers were being stopped could leave one running** (the sink, a refund server or the bundled PostgreSQL). It is now acted on once all of them are stopped.
 - **Fix: a retry with a changed key that the refund server refused after its trial had ended was a plain PASS** in `crashtest run`: a refused call makes no row in the sink, so nothing had the trial judged again. Refused calls that arrive while the run still watches the sink now count as they do during the trial, so such an agent is a WARN (exit code 0).
 - **Fix: in the GitHub Action, only the exact text `true` of `fail-on-duplicate-effect` failed the step:** `True`, `TRUE`, `yes`, an empty value or a typo switched the gate off, so a duplicate refund gave a warning and a green step. The input now takes `true`, `True`, `TRUE`, `false`, `False` and `FALSE`; any other value fails the step with exit code 2 before a scenario runs.

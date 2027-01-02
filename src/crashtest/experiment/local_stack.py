@@ -795,6 +795,20 @@ def _wait_for_port(
     )
 
 
+def _stop_postgres(pg) -> None:
+    """Stop the bundled PostgreSQL; that it has already stopped is not a failure.
+
+    A console Ctrl+C reaches it too, and it then shuts down while pgserver stops it.
+    """
+    try:
+        pg.cleanup()
+    except Exception as exc:
+        import psutil  # comes with pgserver
+
+        if not isinstance(exc, psutil.NoSuchProcess):
+            raise
+
+
 @contextmanager
 def _ctrl_c_held() -> Iterator[None]:
     """A Ctrl+C that arrives in this block is acted on at its end.
@@ -927,4 +941,4 @@ def local_stack(
                 except subprocess.TimeoutExpired:
                     p.kill()
             if pg is not None:
-                pg.cleanup()
+                _stop_postgres(pg)
