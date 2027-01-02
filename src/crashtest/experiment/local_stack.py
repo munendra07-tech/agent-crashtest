@@ -799,8 +799,9 @@ def _wait_for_port(
 def _ctrl_c_held() -> Iterator[None]:
     """A Ctrl+C that arrives in this block is acted on at its end.
 
-    For stopping the servers, so that all of them are stopped, and for starting one: Python would otherwise raise KeyboardInterrupt inside Popen,
-    after the process exists and before the code that stops it knows of it.
+    For stopping the servers, so that all of them are stopped, and for starting one:
+    Python would otherwise raise KeyboardInterrupt inside Popen, after the process exists
+    and before the code that stops it knows of it.
     """
     interrupted: list[int] = []
     # Only the main thread gets signals; a caller's own handler is left as it is.
