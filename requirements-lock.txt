@@ -8,7 +8,7 @@ cffi==2.1.1
 click==8.5.1
 colorama==0.4.6
 coverage==7.17.3
-cryptography==50.0.2
+cryptography==51.0.1
 fastapi==0.165.0
 fasteners==0.20
 h11==0.16.0
