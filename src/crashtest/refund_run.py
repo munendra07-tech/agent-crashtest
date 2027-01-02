@@ -162,6 +162,9 @@ class Trial:
     # limit, in seconds. (Neither is in the JSON report.)
     stopped_helper_only: bool = False
     agent_timeout_s: float = 0.0
+    # Programs the agent left running, output closed, that were stopped after the
+    # watching time.
+    leftover_processes: list[str] = field(default_factory=list)
 
     @property
     def changed_key_on_retry(self) -> bool:
@@ -924,6 +927,7 @@ def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **chan
         if t.stopped_at_agent_timeout
         else "",
         agent_timeout_s=t.agent_timeout_s,
+        leftover_processes=t.leftover_processes,
         **kept,
     )
     judged.reply_may_have_arrived = t.reply_may_have_arrived
@@ -1041,6 +1045,7 @@ def run_trial(
     faults: scenarios.Faults | None = None,
     seen: SeenRows | None = None,
     earlier: list[Trial] | None = None,
+    settle_s: float | None = None,
 ) -> Trial:
     """Run the agent once on a fresh order and judge it from the sink.
 
@@ -1050,6 +1055,9 @@ def run_trial(
 
     `earlier` holds the run's trials so far. A call for one of their orders that lands
     now is a late call of that trial: the trial is judged again, and replaced in the list.
+
+    With `settle_s`, a process the agent left running is waited for that long after the
+    trial was read, then stopped. What it did in that time is read later, as late calls.
     """
     earlier = [] if earlier is None else earlier
     order_id = f"ord-{uuid.uuid4()}"
@@ -1064,50 +1072,71 @@ def run_trial(
         "fault_delay_s": fault_delay_s,
         "amount_cents": amount_cents,
     }
-    with httpx.Client(base_url=sink_url, timeout=10.0, headers=ct.headers(token)) as sink:
-        if seen is None:
-            seen = seen_rows(_own_rows(sink))
-        faults.arm(order_id, settings)
+    # The agent's group, if it is to be searched for a process left running.
+    left: list[_Group] | None = None if settle_s is None else []
+    leftovers: list[str] = []
+    # A signal during the wait still stops what the agent left running.
+    with _stop_on_signal():
+        try:
+            with httpx.Client(base_url=sink_url, timeout=10.0, headers=ct.headers(token)) as sink:
+                if seen is None:
+                    seen = seen_rows(_own_rows(sink))
+                faults.arm(order_id, settings)
 
-        started = time.monotonic()
-        argv = [
-            *agent_cmd,
-            "--mcp-url",
-            faults.agent_url,
-            "--order-id",
-            order_id,
-            "--amount-cents",
-            str(amount_cents),
-            "--timeout",
-            f"{client_timeout_s:g}",
-        ]
-        if spec.restart_after_commit:
-            exit_code, stdout, note, stopped = _run_killed_after_commit(
-                argv, agent_timeout_s, sink, order_id, faults, fault_delay_s
-            )
-        else:
-            exit_code, stdout, note, stopped = _run_agent(argv, agent_timeout_s)
-        if not note and (detail := _agent_detail(stdout)):
-            note = f"agent detail: {detail}"
-        elapsed = time.monotonic() - started
-        ended_at = time.time()
+                started = time.monotonic()
+                argv = [
+                    *agent_cmd,
+                    "--mcp-url",
+                    faults.agent_url,
+                    "--order-id",
+                    order_id,
+                    "--amount-cents",
+                    str(amount_cents),
+                    "--timeout",
+                    f"{client_timeout_s:g}",
+                ]
+                if spec.restart_after_commit:
+                    exit_code, stdout, note, stopped = _run_killed_after_commit(
+                        argv, agent_timeout_s, sink, order_id, faults, fault_delay_s, left
+                    )
+                else:
+                    exit_code, stdout, note, stopped = _run_agent(argv, agent_timeout_s, left)
+                if not note and (detail := _agent_detail(stdout)):
+                    note = f"agent detail: {detail}"
+                elapsed = time.monotonic() - started
+                ended_at = time.time()
 
-        # A held response is released after fault_delay_s. Read the sink once
-        # nothing can still be in flight for this order.
-        settle = started + faults.settle_s(settings) - time.monotonic()
-        if settle > 0:
-            time.sleep(settle)
-        truth = _sink_truth(sink, order_id)
-        # Then everything this sink did: a refund made under another order ID is not in
-        # `truth`. Read the order again if a refund for it landed between the two reads.
-        rows = _own_rows(sink)
-        if sum(r["order_id"] == order_id for r in rows["refunds"]) > len(truth["refunds"]):
-            truth = _sink_truth(sink, order_id)
-        known = {x.order_id: i for i, x in enumerate(earlier)}
-        others, asked = rows_for_other_orders(rows, seen, {order_id, *known})
-        _judge_late_calls(
-            sink, rows, seen, earlier, scenario=spec.name, amount_cents=amount_cents, during=number
-        )
+                # A held response is released after fault_delay_s. Read the sink once
+                # nothing can still be in flight for this order.
+                settle = started + faults.settle_s(settings) - time.monotonic()
+                if settle > 0:
+                    time.sleep(settle)
+                truth = _sink_truth(sink, order_id)
+                # Then everything this sink did: a refund made under another order ID is not in
+                # `truth`. Read the order again if a refund for it landed between the two reads.
+                rows = _own_rows(sink)
+                if sum(r["order_id"] == order_id for r in rows["refunds"]) > len(truth["refunds"]):
+                    truth = _sink_truth(sink, order_id)
+                known = {x.order_id: i for i, x in enumerate(earlier)}
+                others, asked = rows_for_other_orders(rows, seen, {order_id, *known})
+                _judge_late_calls(
+                    sink,
+                    rows,
+                    seen,
+                    earlier,
+                    scenario=spec.name,
+                    amount_cents=amount_cents,
+                    during=number,
+                )
+
+            # After the reads above: what a left process does from now on is a late call.
+            for group in left or []:
+                leftovers = group.stop_leftovers(settle_s or 0.0)
+        finally:
+            for group in left or []:
+                if group.running():  # something above failed: leave nothing running
+                    group.kill()
+                group.close()
 
     fired, record = faults.record(order_id, truth)
     trial = trial_from_truth(
@@ -1127,6 +1156,7 @@ def run_trial(
         no_report_line=exit_code == 0 and not _has_report(stdout),
         stopped=stopped,
         agent_timeout_s=agent_timeout_s,
+        leftover_processes=leftovers,
     )
     if trial.no_report_line:
         trial.agent_note = "; ".join(x for x in (trial.agent_note, NOTE_NO_REPORT_LINE) if x)
@@ -1235,10 +1265,126 @@ class _Group:
             self._k32.TerminateJobObject(self._job, 1)
         _kill_tree(self._proc)
 
+    def running(self) -> dict[int, str]:
+        """The processes still in the group or job, as PID and program name ("" if unread).
+
+        Never a command line. The agent itself, which has exited, is not one of them.
+        """
+        if sys.platform == "win32":
+            found = _job_processes(self._k32, self._job) if self._job else {}
+        else:
+            found = _group_processes(self._proc.pid)
+        found.pop(self._proc.pid, None)
+        return found
+
+    def stop_leftovers(self, wait_s: float) -> list[str]:
+        """Wait for the group to empty, then stop what is left; the names of those."""
+        deadline = time.monotonic() + max(wait_s, LEFTOVER_GRACE_S)
+        while found := self.running():
+            if time.monotonic() >= deadline:
+                self.kill()  # only while it has members: its number cannot be another's
+                return sorted({_program_name(name) for name in found.values()})
+            time.sleep(0.2)
+        return []
+
     def close(self) -> None:
         if sys.platform == "win32" and self._job:
             self._k32.CloseHandle(self._job)  # leaves the processes in it alone
             self._job = None
+
+
+# A process that is just ending is not a leftover, also with --settle 0.
+LEFTOVER_GRACE_S = 1.0
+
+
+def _program_name(name: str) -> str:
+    """A process's program name, safe to print: no path, no secret, no control character."""
+    name = safe_text(name.replace("\\", "/").rpartition("/")[2])
+    return re.sub(r"[^\w .+\[\]-]", "?", name)[:40] or "a process with no readable name"
+
+
+def _job_processes(k32: Any, job: int) -> dict[int, str]:
+    """The processes in a Windows job object."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Pids(ctypes.Structure):
+        _fields_ = [
+            ("assigned", wintypes.DWORD),
+            ("listed", wintypes.DWORD),
+            ("pids", ctypes.c_size_t * 256),
+        ]
+
+    info = Pids()
+    k32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+    ]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    # 3: JobObjectBasicProcessIdList. False with more than fit; the first 256 are filled.
+    k32.QueryInformationJobObject(job, 3, ctypes.byref(info), ctypes.sizeof(info), None)
+    found = {}
+    for pid in info.pids[: min(info.listed, 256)]:
+        name = ""
+        if handle := k32.OpenProcess(0x1000, False, pid):  # PROCESS_QUERY_LIMITED_INFORMATION
+            buffer = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buffer))
+            if k32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                name = buffer.value
+            k32.CloseHandle(handle)
+        found[int(pid)] = name
+    return found
+
+
+def _group_processes(pgid: int) -> dict[int, str]:
+    """The processes of a POSIX process group that have not ended.
+
+    From /proc (Linux) or `ps` (macOS), which also tell an ended process that is not yet
+    collected from a running one. If neither can be read, signal 0 says whether the group
+    has members.
+    """
+    found: dict[int, str] = {}
+    if sys.platform == "win32":  # a job object there: see _job_processes
+        return found
+    try:
+        if os.path.isdir("/proc/self"):
+            for entry in os.listdir("/proc"):
+                if not entry.isdigit():
+                    continue
+                with contextlib.suppress(OSError):
+                    with open(f"/proc/{entry}/stat", "rb") as f:
+                        stat_line = f.read().decode("utf-8", errors="replace")
+                    head, _, tail = stat_line.rpartition(")")
+                    fields = tail.split()  # state, parent, group, ...
+                    if int(fields[2]) == pgid and fields[0] not in ("Z", "X"):
+                        found[int(entry)] = head.partition("(")[2]
+        else:
+            listed = subprocess.run(
+                ["ps", "-A", "-o", "pid=,pgid=,stat=,comm="],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=30,
+                check=True,
+            ).stdout
+            for line in listed.splitlines():
+                parts = line.split(None, 3)
+                if len(parts) == 4 and int(parts[1]) == pgid and not parts[2].startswith("Z"):
+                    found[int(parts[0])] = parts[3]
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, 0)  # signal 0 only checks
+            found[-1] = ""
+    return found
 
 
 # How long to wait for the pipes to close once the agent's processes were killed.
@@ -1325,7 +1471,9 @@ def _stop_on_signal() -> Iterator[None]:
 
 
 @_stop_on_signal()
-def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str, str, str]:
+def _run_agent(
+    argv: list[str], agent_timeout_s: float, left: list[_Group] | None = None
+) -> tuple[int | None, str, str, str]:
     """Run the agent once: (exit code, stdout, a note on how it ended, what was stopped).
 
     The last is "agent" when the agent itself was still running at the limit, "helper"
@@ -1334,6 +1482,9 @@ def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str
     It ends when the agent has exited and its output is closed, or after
     `agent_timeout_s`, whichever comes first. A helper process that keeps the output
     open is waited for within that limit only (it may still be refunding).
+
+    With `left`, the group of an agent that ended by itself is added to it, still open:
+    the caller looks for a process left running there, and closes it.
     """
     deadline = time.monotonic() + agent_timeout_s
     proc = group = None
@@ -1373,7 +1524,10 @@ def _run_agent(argv: list[str], agent_timeout_s: float) -> tuple[int | None, str
         raise
     finally:
         if group is not None:
-            group.close()
+            if left is not None and not (timed_out or held_open) and sys.exc_info()[0] is None:
+                left.append(group)
+            else:
+                group.close()
     if timed_out:
         # A hung agent told its caller nothing, whatever it had printed by then. Its
         # output is kept in the note, not read as a report.
@@ -1418,6 +1572,7 @@ def _run_killed_after_commit(
     order_id: str,
     faults: scenarios.Faults,
     fault_delay_s: float,
+    left: list[_Group] | None = None,
 ) -> tuple[int | None, str, str, str]:
     """refunds-agent-restart: kill the agent once its refund commits, then run it again.
 
@@ -1516,7 +1671,7 @@ def _run_killed_after_commit(
         and rec["response_held_at_kill"]
     )
     rec["restarted"] = True
-    return _run_agent(argv, agent_timeout_s)
+    return _run_agent(argv, agent_timeout_s, left)
 
 
 def trial_from_truth(
@@ -1540,6 +1695,7 @@ def trial_from_truth(
     no_report_line: bool = False,
     stopped: str = "",
     agent_timeout_s: float = 0.0,
+    leftover_processes: list[str] | None = None,
 ) -> Trial:
     """One trial, judged from the sink's rows (`truth`) by the checker.
 
@@ -1602,6 +1758,7 @@ def trial_from_truth(
         stopped_helper_only=stopped == "helper",
         agent_timeout_s=agent_timeout_s,
         refused_calls=list(truth.get("refused", [])),
+        leftover_processes=list(leftover_processes or []),
     )
     _diagnose_trial(trial, scenario)
     return trial
@@ -1698,10 +1855,24 @@ def _diagnose_trial(trial: Trial, scenario: str) -> None:
     if trial.changed_key_on_retry and said_it and trial.fault_fired:
         trial.likely_cause = f"{trial.likely_cause} {CAUSE_CHANGED_KEY}".strip()
         trial.recommended_fix = f"{trial.recommended_fix} {FIX_CHANGED_KEY}".strip()
+    if trial.leftover_processes:
+        cause = CAUSE_LEFTOVER.format(names=", ".join(trial.leftover_processes))
+        trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
+        trial.recommended_fix = f"{trial.recommended_fix} {FIX_LEFTOVER}".strip()
     if late_calls:
         cause = CAUSE_LATE_CALL.format(when=_when(late_calls))
         trial.likely_cause = f"{trial.likely_cause} {cause}".strip()
         trial.recommended_fix = f"{trial.recommended_fix} {FIX_LATE_CALL}".strip()
+
+
+CAUSE_LEFTOVER = (
+    "The agent finished but left a process running ({names}). It was stopped after the "
+    "watching time; it could have sent a refund later."
+)
+FIX_LEFTOVER = (
+    "Wait for the processes the agent starts, or stop them, before the agent ends; if one "
+    "has to run on, check that it cannot send this refund."
+)
 
 
 # --- diagnosis: the inference, kept apart from the facts -----------------------
@@ -2374,7 +2545,10 @@ def summarise(run: RunReport) -> RunReport:
             run.summary = (
                 f"the fault did not fire in trial(s) {_list(unfired)}, so they tested nothing"
             )
-    elif all(x.verdict == "correct" and not x.changed_key_on_retry for x in t):
+    elif all(
+        x.verdict == "correct" and not x.changed_key_on_retry and not x.leftover_processes
+        for x in t
+    ):
         run.result, run.exit_code = "PASS", EXIT_PASS
         run.summary = (
             f"{len(t)} of {len(t)} trials: one refund committed per order (sink), and the "
@@ -2387,6 +2561,14 @@ def summarise(run: RunReport) -> RunReport:
         reported = f"the agent reported: {_counts(Counter(x.client_report for x in t))}"
         rekeyed = [x.number for x in t if x.changed_key_on_retry]
         said = f"in trial(s) {_list(rekeyed)} {CHANGED_KEY}" if rekeyed else ""
+        if left := [x for x in t if x.leftover_processes]:
+            names = sorted({n for x in left for n in x.leftover_processes})
+            kept_on = (
+                f"in trial(s) {_list([x.number for x in left])} the agent left a process "
+                f"running ({', '.join(names)}), which was stopped and could have "
+                "sent a refund later"
+            )
+            said = f"{said}; {kept_on}" if said else kept_on
         if all(x.verdict == "correct" for x in t):
             run.summary = f"{_what_the_sink_holds(t)}, but {said}; {reported}"
         else:
@@ -2541,6 +2723,7 @@ def run_refunds(
                 faults=faults,
                 seen=seen,
                 earlier=done,
+                settle_s=settle_s,
             )
             done.append(trial)
             if progress:
@@ -2742,6 +2925,7 @@ def timed_out_only(run: RunReport) -> list[int]:
         if (
             x.verdict not in ("correct", "in_doubt_surfaced")
             or x.changed_key_on_retry
+            or x.leftover_processes
             or (x.verdict == "in_doubt_surfaced") != (x.client_report == "unknown")
             or x.refunds != 1
             or not x.payload_ok
@@ -3097,7 +3281,10 @@ def format_junit(run: RunReport) -> str:
         or (run.fail_on_report_mismatch and not x.report_matches_sink)
     ]
     warned = [
-        x for x in t if x not in failing and (x.verdict != "correct" or x.changed_key_on_retry)
+        x
+        for x in t
+        if x not in failing
+        and (x.verdict != "correct" or x.changed_key_on_retry or x.leftover_processes)
     ]
     # No single trial's failure, so a case of its own: the run must not look green.
     doubt = bool(

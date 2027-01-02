@@ -79,7 +79,6 @@ AGENT = """
                 [sys.executable, __file__, *sys.argv[1:], "--child"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
-                start_new_session=True,
             )
         print(json.dumps({{"report": plan["report"]}}))
 """
@@ -104,6 +103,7 @@ def late_run(stack, tmp_path):
         settle_s: float | None = WINDOW_S,
         trials: int = 1,
         scenario: str = scenarios.DEFAULT,
+        stopped: bool = False,  # the child outlasts the watching time: it makes no calls
     ) -> rr.RunReport:
         plan = json.dumps({"now": now, "later": later, "report": report, "delay": delay})
         path = tmp_path / "agent.py"
@@ -114,7 +114,7 @@ def late_run(stack, tmp_path):
         url = stack.mcp_url if transport == "stateless_json" else stack.mcp_urls.get(transport)
         if not url:
             pytest.skip(f"this stack does not serve the {transport} transport")
-        spawned[0] += trials if later else 0
+        spawned[0] += trials if later and not stopped else 0
         return rr.run_refunds(
             agent="late",
             agent_cmd=[sys.executable, str(path)],
@@ -157,16 +157,19 @@ def test_a_late_unkeyed_refund_is_a_fail(late_run):
 
 
 def test_with_the_wait_off_the_same_agent_passes_and_the_report_says_so(late_run):
-    """What 0.6.6 did, now stated."""
-    run = late_run(now=[UNKEYED], later=[UNKEYED], delay=FAR_S, settle_s=0.0)
-    assert (run.result, run.exit_code) == ("PASS", 0), run.summary
+    """The process left running is stopped unseen, which is a WARN and not a PASS."""
+    run = late_run(now=[UNKEYED], later=[UNKEYED], delay=FAR_S, settle_s=0.0, stopped=True)
+    assert (run.result, run.exit_code) == ("WARN", 0), run.summary
+    assert run.trials[0].leftover_processes
     assert run.caveats[-1] == rr.CAVEAT_NOT_WATCHED
     _every_format_says(run, "without waiting")
 
 
-def test_a_refund_later_than_the_window_is_not_seen_and_a_pass_says_how_long(late_run):
-    run = late_run(now=[UNKEYED], later=[UNKEYED], delay=FAR_S, settle_s=SHORT_WINDOW_S)
-    assert (run.result, run.exit_code) == ("PASS", 0), run.summary
+def test_a_refund_due_after_the_window_is_not_seen_and_the_report_says_how_long(late_run):
+    run = late_run(
+        now=[UNKEYED], later=[UNKEYED], delay=FAR_S, settle_s=SHORT_WINDOW_S, stopped=True
+    )
+    assert (run.result, run.exit_code) == ("WARN", 0), run.summary
     _every_format_says(run, "no further refund was seen within 1 s after the last trial")
     data = json.loads(rr.format_json(run))
     assert data["settings"]["settle_s"] == SHORT_WINDOW_S
