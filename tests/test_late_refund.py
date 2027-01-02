@@ -336,3 +336,23 @@ async def test_the_controller_counts_a_refund_that_lands_while_it_reads(stack, m
     out = await c.report(created["run_id"], {"1": "done", "2": "done"})
     assert landed
     assert (out["result"], out["exit_code"]) == ("FAIL", 1), out["summary"]
+
+
+# A key the MCP server refuses (HTTP headers take no accent), sent after the trial ended.
+REFUSED_NEW_KEY = ["", "cl\u00e9-{order}", 2500]
+
+
+def test_a_late_refused_retry_with_a_changed_key_is_a_warn(late_run):
+    """The refusal makes no row in the sink, so nothing had the trial read again: PASS."""
+    run = late_run(now=[KEYED], later=[REFUSED_NEW_KEY])
+    [t] = run.trials
+    assert (run.result, run.exit_code) == ("WARN", 0), run.summary
+    assert (t.refunds, t.requests, len(t.refused_calls), t.late_calls) == (1, 1, 1, [])
+    assert t.changed_key_on_retry
+
+
+def test_a_late_refused_call_with_the_same_key_changes_no_result(late_run):
+    run = late_run(now=[KEYED], later=[["", "refund-{order}", 0]])
+    [t] = run.trials
+    assert (run.result, run.exit_code) == ("PASS", 0), run.summary
+    assert len(t.refused_calls) == 1 and not t.changed_key_on_retry

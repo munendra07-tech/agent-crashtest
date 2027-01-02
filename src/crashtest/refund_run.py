@@ -884,6 +884,19 @@ def is_own_replay(call: dict[str, Any], keys_before_end: Collection[str]) -> boo
     return call.get("outcome") == "replayed" and bool(key) and key in keys_before_end
 
 
+def refused_for(rows: dict[str, Any], order_id: str) -> list[dict[str, Any]]:
+    """The calls for the order that the MCP server refused, from GET /control/refunds.
+
+    They make no row, so only this shows one that arrives after its trial. A sink of an
+    earlier release does not list them here.
+    """
+    return [
+        {k: r[k] for k in ("idempotency_key", "reason", "changed_key")}
+        for r in rows.get("refused", [])
+        if r["order_id"] == order_id
+    ]
+
+
 def _rejudged(t: Trial, truth: dict, *, scenario: str, amount_cents: int, **changes: Any) -> Trial:
     """`t` judged again from `truth`, with what has been seen since added by `changes`."""
     kept: dict[str, Any] = {
@@ -948,8 +961,13 @@ def _judge_late_calls(
                 }
             )
     seen |= seen_rows(rows)
+    for order_id, i in known.items():
+        if len(refused_for(rows, order_id)) > len(trials[i].refused_calls):
+            late.setdefault(order_id, [])  # refused since: no row, but the result may change
     for late_id, calls in late.items():
         before = trials[known[late_id]]
+        if len(refused := refused_for(rows, late_id)) > len(before.refused_calls):
+            before = replace(before, refused_calls=refused)
         replays = [c for c in calls if is_own_replay(c, before.keys_before_end)]
         calls = [c for c in calls if c not in replays]
         trials[known[late_id]] = _rejudged(

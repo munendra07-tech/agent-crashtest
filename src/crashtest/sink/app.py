@@ -326,7 +326,12 @@ async def list_own_rows() -> dict:
         requests = await cur.fetchall()
         cur = await conn.execute("SELECT data_generation FROM sink_meta")
         meta = await cur.fetchone()
+    refused = [
+        {k: r[k] for k in ("order_id", "idempotency_key", "reason", "changed_key")}
+        for r in app.state.refused
+    ]
     return {
+        "refused": refused,
         "sink_instance": app.state.instance,
         # Changes when the data is reset (not on a restart): see sink/schema.sql.
         "data_generation": meta["data_generation"] if meta else "",
