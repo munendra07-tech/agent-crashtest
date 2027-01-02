@@ -183,3 +183,45 @@ def test_any_other_value_is_refused_before_a_scenario_runs(value, tmp_path):
     assert not ran and done.returncode == 2, done.stdout + done.stderr
     assert b"fail-on-duplicate-effect must be true or false" in done.stdout
     assert b"::error::x" not in done.stdout + done.stderr  # the value is not printed
+
+
+def test_a_fail_beside_an_inconclusive_scenario_is_named_in_the_message(tmp_path):
+    """The exit code is 3, and the message used to say only "INCONCLUSIVE: no result"."""
+    bash = _bash()
+    if bash is None:
+        pytest.skip("no bash to run the Action's script")
+    (tmp_path / "bin").mkdir()
+    stub = tmp_path / "bin" / "crashtest"
+    stub.write_text(
+        """#!/usr/bin/env bash
+if [ "$2" = refunds ]; then r=FAIL; c=1; else r=INCONCLUSIVE; c=3; fi
+while [ $# -gt 0 ]; do [ "$1" = --junit-file ] && f="$2"; shift; done
+echo "<testsuite><properties><property name='result' value='$r'/></properties></testsuite>" > "$f"
+exit $c
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stub.chmod(0o755)
+    (tmp_path / "run.sh").write_text(_script(), encoding="utf-8", newline="\n")
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            [str(tmp_path / "bin"), str(Path(sys.executable).parent), os.environ["PATH"]]
+        ),
+        "GITHUB_WORKSPACE": ".",
+        "RUNNER_TEMP": ".",
+        "GITHUB_STEP_SUMMARY": "summary.md",
+        "GITHUB_OUTPUT": "output.txt",
+        "AGENT": "x",
+        "TRIALS": "1",
+        "SCENARIO": "all",
+        "FAIL_ON_DUPLICATE": "true",
+        "AGENT_TIMEOUT": "60",
+    }
+    done = subprocess.run(
+        [bash, "-e", "run.sh"], cwd=tmp_path, env=env, capture_output=True, timeout=60
+    )
+    assert done.returncode == 3, done.stdout + done.stderr
+    [message] = [x for x in done.stdout.splitlines() if x.startswith(b"::error")]
+    assert b"duplicate or lost refund" in message and b"INCONCLUSIVE" in message, message

@@ -171,6 +171,10 @@ runs:
             echo "::warning title=agent-crashtest::duplicate or lost refund (fail-on-duplicate-effect is off)"
             ;;
           3)
+            if [ "$result" = FAIL ]; then
+              echo "::error title=agent-crashtest::duplicate or lost refund in one scenario, and INCONCLUSIVE in another (see the report above)"
+              exit 3
+            fi
             echo "::error title=agent-crashtest::INCONCLUSIVE: no result, for example because the fault was not confirmed, the agent was stopped at its timeout (the agent-timeout input), or the sink could not be read after the last trial (see the report above)"
             exit 3
             ;;

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The GitHub Action's error message names the duplicate or lost refund when one scenario is FAIL and another INCONCLUSIVE (the exit code is still 3).
 - **Fix: an agent that used one idempotency key for every order was told it "probably did not call issue_refund"**, although the sink had refused its key. The report now says that the key already belongs to another order and to use one key per order. The result is still INCONCLUSIVE.
 - **Fix: Ctrl+C during the very first start, then starting again at once, could break the data folder for good** (PostgreSQL's `initdb` lived on for a moment and deleted its files under the new start). crashtest now waits for it, up to 30 s. If a folder is already in that state, the error says to delete it; crashtest never deletes it itself.
 - **Fix: crashtest did not start, or blamed the agent, when the folder you ran it in had its own `mcp` package, `crashtest` folder, `calendar.py` or `httpx.py`**: the sink and the MCP server imported those instead of what they need. They are now started with `python -P`. Your agent imports its own files as before.
