@@ -433,7 +433,10 @@ def _half_made_data(pgdata_path: Path) -> bool:
     """Whether the folder holds only those files, so that initdb refuses it for good."""
     try:
         entries = list(pgdata_path.iterdir())
-        return bool(entries) and all(e.name in _HALF_MADE and e.is_file() for e in entries)
+        # Our password file must be there: a folder with only a "log" could be anyone's.
+        return all(e.name in _HALF_MADE and e.is_file() for e in entries) and any(
+            e.name == PASSWORD_FILE for e in entries
+        )
     except OSError:
         return False
 

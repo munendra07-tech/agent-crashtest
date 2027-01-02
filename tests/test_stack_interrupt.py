@@ -153,7 +153,9 @@ def test_ctrl_c_during_the_first_start_waits_for_initdb(tmp_path):
     ("files", "advised"),
     [
         (["crashtest-password", "log", ".handle_pids.json"], True),
-        (["log"], True),
+        (["crashtest-password"], True),
+        (["log"], False),
+        (["log", ".handle_pids.json"], False),
         (["log", "notes.txt"], False),
         (["log", "PG_VERSION"], False),
         ([], False),
@@ -166,3 +168,22 @@ def test_the_remains_of_an_interrupted_first_start_are_named(tmp_path, files, ad
     said = ls._postgres_start_error(tmp_path, subprocess.CalledProcessError(1, ["initdb"]))
     assert ("delete that folder" in said) is advised, said
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(files)  # never by us
+
+
+def test_a_second_ctrl_c_does_not_cut_the_wait_for_initdb_short(monkeypatch, tmp_path):
+    psutil = pytest.importorskip("psutil")  # comes with pgserver
+    ls.import_pgserver()
+    waited: list[bool] = []
+
+    def wait_procs(procs, timeout):
+        signal.raise_signal(signal.SIGINT)  # the second press, during the wait
+        waited.append(True)
+
+    class Interrupted:
+        def get_server(self, path, **_):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(psutil, "wait_procs", wait_procs)
+    with pytest.raises(KeyboardInterrupt):
+        ls._start_postgres(Interrupted(), tmp_path)
+    assert waited == [True]

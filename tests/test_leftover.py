@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 import textwrap
 import time
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -103,6 +104,8 @@ def test_a_quiet_helper_still_running_is_stopped_and_is_a_warn(leftover_run, mod
     [name] = [n for n in t.leftover_processes if "python" in n.lower()]
     for words in (run.summary, " ".join(run.causes)):
         assert name in words and "stopped" in words, words
+    [note] = ET.fromstring(rr.format_junit(run)).iter("system-out")
+    assert name in (note.text or ""), note.text
     assert "--helper" not in rr.format_json(run)  # the program's name, never its command line
 
 
@@ -144,3 +147,24 @@ def test_the_process_the_restart_scenario_kills_is_not_a_leftover(stack, tmp_pat
     )
     assert run.trials[0].leftover_processes == [], run.summary
     assert "left running" not in run.summary
+
+
+def test_an_interrupt_during_the_wait_still_stops_the_left_process(
+    leftover_run, monkeypatch, tmp_path
+):
+    folder = tmp_path / "helpers"
+
+    def interrupted(self, wait_s):
+        deadline = time.monotonic() + 30
+        while not list(folder.iterdir()) and time.monotonic() < deadline:
+            time.sleep(0.1)  # until the helper has said which process it is
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rr._Group, "stop_leftovers", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        leftover_run("idle")
+    [pid] = [int(f.name) for f in folder.iterdir()]
+    deadline = time.monotonic() + 10  # far less than the 40 s it would sleep
+    while cli._pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not cli._pid_alive(pid)
