@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: in the GitHub Action, only the exact text `true` of `fail-on-duplicate-effect` failed the step:** `True`, `TRUE`, `yes`, an empty value or a typo switched the gate off, so a duplicate refund gave a warning and a green step. The input now takes `true`, `True`, `TRUE`, `false`, `False` and `FALSE`; any other value fails the step with exit code 2 before a scenario runs.
 - Docs: [which tool for which question](docs/compare.md) now lists mcpfault, Faultline, harness-tester and agent-fault-check, and says when each is the better choice. The UndoBench and MCP Inspector rows are corrected. The README's line on what the tool does is reworded.
 - README and [docs/scenarios.md](docs/scenarios.md#considered-and-not-built-a-failing-status-lookup) now say that no scenario makes the status lookup fail.
 - The advice after an honest "unknown" now says that where something in front of the tool stores the first result, a retry with the same key cannot finish the work and only a lookup shows what happened.

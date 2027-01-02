@@ -127,3 +127,59 @@ def test_the_agent_timeout_input_is_never_pasted_into_the_script():
     assert "  agent-timeout:\n" in text and 'default: "60"' in text
     assert "AGENT_TIMEOUT: ${{ inputs.agent-timeout }}" in text
     assert "${{" not in _script()
+
+
+def _run_with_fail_on(value: str, tmp_path) -> tuple[subprocess.CompletedProcess, bool]:
+    """The Action's script with a stand-in crashtest that finds a duplicate (exit code 1)."""
+    bash = _bash()
+    if bash is None:
+        pytest.skip("no bash to run the Action's script")
+    (tmp_path / "bin").mkdir()
+    stub = tmp_path / "bin" / "crashtest"
+    stub.write_text("#!/usr/bin/env bash\n: > ran\nexit 1\n", encoding="utf-8", newline="\n")
+    stub.chmod(0o755)
+    (tmp_path / "run.sh").write_text(_script(), encoding="utf-8", newline="\n")
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            [str(tmp_path / "bin"), str(Path(sys.executable).parent), os.environ["PATH"]]
+        ),
+        "GITHUB_WORKSPACE": ".",
+        "RUNNER_TEMP": ".",
+        "GITHUB_STEP_SUMMARY": "summary.md",
+        "GITHUB_OUTPUT": "output.txt",
+        "AGENT": "x",
+        "TRIALS": "1",
+        "SCENARIO": "refunds",
+        "FAIL_ON_DUPLICATE": value,
+        "AGENT_TIMEOUT": "60",
+    }
+    done = subprocess.run(
+        [bash, "-e", "run.sh"], cwd=tmp_path, env=env, capture_output=True, timeout=60
+    )
+    return done, (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("value", ["true", "True", "TRUE"])
+def test_every_spelling_of_true_fails_the_step_on_a_duplicate(value, tmp_path):
+    done, ran = _run_with_fail_on(value, tmp_path)
+    assert ran and done.returncode == 1, done.stdout + done.stderr
+    assert b"::error title=agent-crashtest::duplicate or lost refund" in done.stdout
+
+
+@pytest.mark.parametrize("value", ["false", "False", "FALSE"])
+def test_every_spelling_of_false_warns_and_passes(value, tmp_path):
+    done, ran = _run_with_fail_on(value, tmp_path)
+    assert ran and done.returncode == 0, done.stdout + done.stderr
+    assert b"::warning title=agent-crashtest::duplicate or lost refund" in done.stdout
+
+
+@pytest.mark.parametrize(
+    "value", ["", "yes", "no", "1", "0", "tru", "tRue", " true", "false\n::error::x"]
+)
+def test_any_other_value_is_refused_before_a_scenario_runs(value, tmp_path):
+    """It used to switch the gate off: a duplicate refund gave a warning and a green step."""
+    done, ran = _run_with_fail_on(value, tmp_path)
+    assert not ran and done.returncode == 2, done.stdout + done.stderr
+    assert b"fail-on-duplicate-effect must be true or false" in done.stdout
+    assert b"::error::x" not in done.stdout + done.stderr  # the value is not printed
