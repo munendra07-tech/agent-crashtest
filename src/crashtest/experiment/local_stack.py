@@ -357,6 +357,11 @@ def _postgres_start_error(pgdata_path: Path, exc: BaseException) -> str:
             "allowed (a normal user shell, a VM, or a container that permits them), or "
             + _DATABASE_URL_HINT
         )
+    elif _half_made_data(pgdata_path):
+        hints.append(
+            "an earlier start was interrupted before the database was made, and the folder "
+            "is no longer empty: delete that folder (it holds only test data) and start again"
+        )
     else:
         hints.append("try --data-dir on a local disk you own")
     log = pgdata_path / "log"
@@ -396,6 +401,43 @@ def forget_dead_handles(pgdata_path: Path) -> list[int]:
     return [p for p in before if p not in alive]
 
 
+# How long to wait for an interrupted initdb to end. It takes seconds.
+INITDB_WAIT_S = 30.0
+
+
+def _wait_for_initdb(pgdata_path: Path) -> None:
+    """Wait, within INITDB_WAIT_S, for an initdb that still works on this data folder.
+
+    A Ctrl+C ends crashtest at once, but initdb lives on for a moment and then deletes
+    what it made: from under the next start, if the user was quick.
+    """
+    import psutil
+
+    with _ctrl_c_held():  # a second Ctrl+C is acted on after the wait
+        psutil.wait_procs(
+            [
+                p
+                for p in psutil.process_iter(["name", "cmdline"])
+                if (p.info["name"] or "").startswith("initdb")
+                and str(pgdata_path) in (p.info["cmdline"] or [])
+            ],
+            timeout=INITDB_WAIT_S,
+        )
+
+
+# What a first start leaves if initdb never finished: our own files and no database.
+_HALF_MADE = {"crashtest-password", "log", ".handle_pids.json"}
+
+
+def _half_made_data(pgdata_path: Path) -> bool:
+    """Whether the folder holds only those files, so that initdb refuses it for good."""
+    try:
+        entries = list(pgdata_path.iterdir())
+        return bool(entries) and all(e.name in _HALF_MADE and e.is_file() for e in entries)
+    except OSError:
+        return False
+
+
 def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None = None):
     """Start (or reuse) PostgreSQL in `pgdata_path`, surviving a slow crash recovery.
 
@@ -410,7 +452,11 @@ def _start_postgres(pgserver, pgdata_path: Path, recovery_wait_s: float | None =
 
     forget_dead_handles(pgdata_path)
     try:
-        return pgserver.get_server(str(pgdata_path), cleanup_mode="stop")
+        try:
+            return pgserver.get_server(str(pgdata_path), cleanup_mode="stop")
+        except BaseException:  # Ctrl+C included
+            _wait_for_initdb(pgdata_path)
+            raise
     except subprocess.TimeoutExpired:
         pass
     except (OSError, subprocess.CalledProcessError) as exc:

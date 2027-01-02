@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import signal
 import subprocess
+import time
 import uuid
 
 import psycopg
@@ -97,9 +98,7 @@ def test_ctrl_c_still_stops_the_stack_when_postgresql_has_already_exited(
 @pytest.mark.parametrize(
     "theirs", ["mcp/__init__.py", "crashtest/__init__.py", "calendar.py", "httpx.py"]
 )
-def test_the_servers_do_not_import_the_users_own_files(
-    database_url, monkeypatch, tmp_path, theirs
-):
+def test_the_servers_do_not_import_the_users_own_files(database_url, monkeypatch, tmp_path, theirs):
     """`python -m` searches the current folder first, so these hid what the servers need."""
     path = tmp_path / theirs
     path.parent.mkdir(exist_ok=True)
@@ -107,3 +106,63 @@ def test_the_servers_do_not_import_the_users_own_files(
     monkeypatch.chdir(tmp_path)
     with ls.local_stack(database_url=database_url) as running:
         assert running.sink_url and running.mcp_url
+
+
+def _initdbs(pgdata) -> list:
+    psutil = pytest.importorskip("psutil")  # comes with pgserver
+    return [
+        p
+        for p in psutil.process_iter(["name", "cmdline"])
+        if (p.info["name"] or "").startswith("initdb") and str(pgdata) in (p.info["cmdline"] or [])
+    ]
+
+
+def test_ctrl_c_during_the_first_start_waits_for_initdb(tmp_path):
+    """initdb outlived crashtest, then deleted the data folder under the next start."""
+    ls.import_pgserver()
+    from pgserver._commands import POSTGRES_BIN_PATH
+
+    if ls._running_as_root():
+        pytest.skip("initdb refuses to run as root")
+    pgdata = tmp_path / "data"
+    started: list[subprocess.Popen] = []
+
+    class Interrupted:
+        def get_server(self, path, **_):
+            started.append(
+                subprocess.Popen(
+                    [str(POSTGRES_BIN_PATH / "initdb"), "--encoding=utf8", "-D", path],
+                    stdout=subprocess.DEVNULL,
+                )
+            )
+            while not _initdbs(pgdata):
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            ls._start_postgres(Interrupted(), pgdata)
+        assert _initdbs(pgdata) == []
+        assert (pgdata / "PG_VERSION").exists()
+    finally:
+        for p in started:
+            p.wait(timeout=120)
+
+
+@pytest.mark.parametrize(
+    ("files", "advised"),
+    [
+        (["crashtest-password", "log", ".handle_pids.json"], True),
+        (["log"], True),
+        (["log", "notes.txt"], False),
+        (["log", "PG_VERSION"], False),
+        ([], False),
+    ],
+)
+def test_the_remains_of_an_interrupted_first_start_are_named(tmp_path, files, advised):
+    """initdb refuses a folder that is not empty: only deleting it helps."""
+    for name in files:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    said = ls._postgres_start_error(tmp_path, subprocess.CalledProcessError(1, ["initdb"]))
+    assert ("delete that folder" in said) is advised, said
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(files)  # never by us
