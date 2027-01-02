@@ -29,6 +29,7 @@ That removes "first open crash harness for agent frameworks" as a claim. What re
 Why not fork:
 
 - **`resume-contract` has no licence file**, so its code cannot legally be reused or redistributed. It is a single-author research artifact with 0 stars, 60 commits and 18 open pull requests.
+  *Update, 2 January 2027: the repository has had an MIT licence since 25 December 2026, so this reason no longer applies.*
 - **UndoBench answers a different question** — whether an LLM agent recovers a task — and its unit is a workflow with a real or deterministic agent, not a framework's persistence layer under process kill.
 
 Revised one-line positioning:
@@ -44,7 +45,7 @@ This is the question a practitioner choosing a stack asks, and none of the three
 ### 2.1 Resume Means Resume (arXiv 2608.03836)
 
 - **Source:** [abstract](https://arxiv.org/abs/2608.03836), [HTML v3](https://arxiv.org/html/2608.03836v3). Single author (Sajjad Khan). Submitted 4 August 2026; v3 on 8 August 2026. Paper licence CC BY 4.0.
-- **Code:** [sajjadanwar0/resume-contract](https://github.com/sajjadanwar0/resume-contract) — public, last updated 14 November 2026, no licence stated. The repository URLs printed on the PyPI page (`remit-contract`, `resume-contract-paper`) return 404.
+- **Code:** [sajjadanwar0/resume-contract](https://github.com/sajjadanwar0/resume-contract) — public, last updated 14 November 2026, no licence stated then; MIT since 25 December 2026. The repository URLs printed on the PyPI page (`remit-contract`, `resume-contract-paper`) return 404.
 - **Package:** [`remit-contract` 0.1.2 on PyPI](https://pypi.org/project/remit-contract/), MIT, released 31 July 2026. Rust core with Python bindings; LangGraph only; prebuilt wheels for x86_64 Linux only.
 
 The contract (six properties):
@@ -133,7 +134,7 @@ Finding most relevant here: safety depends on *when* the fault lands — before 
 2. **First subjects change.** Start with LangGraph + PostgreSQL (for replication) and one durable-engine configuration (pydantic-ai with DBOS or Temporal), not two bare frameworks. The backend comparison is the differentiator, so it must be in the MVP.
 3. **The reference ledger shrinks further.** `remit-contract` and UndoBench's idempotency baseline already show the fix; the ledger is one mitigation column among several.
 4. **Originality score drops.** In the main report's table, idea 1 falls from 6 to about 4 out of 10 on originality (79 to about 77 overall). It remains the top-ranked idea, and no other candidate was researched to this depth.
-5. **Two courtesy actions before publishing anything:** open an issue asking the `resume-contract` author about a licence, and tell both author groups about any replication result that disagrees with theirs.
+5. **Two courtesy actions before publishing anything:** open an issue asking the `resume-contract` author about a licence (it has had an MIT licence since 25 December 2026), and tell both author groups about any replication result that disagrees with theirs.
 
 ---
 
